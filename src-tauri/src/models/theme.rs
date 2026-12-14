@@ -39,10 +39,10 @@ impl ThemeTokens {
                 accent_hex,
                 accent_muted_hex,
                 attention_hex: "#F59E0B".to_string(),
-                surface_bg: "rgba(18, 24, 34, 0.24)".to_string(),
-                border_color: "rgba(255, 255, 255, 0.18)".to_string(),
-                text_primary: "rgba(255, 255, 255, 0.95)".to_string(),
-                text_muted: "rgba(255, 255, 255, 0.65)".to_string(),
+                surface_bg: "rgba(16, 22, 32, 0.12)".to_string(),
+                border_color: "rgba(255, 255, 255, 0.16)".to_string(),
+                text_primary: "rgba(255, 255, 255, 0.96)".to_string(),
+                text_muted: "rgba(255, 255, 255, 0.68)".to_string(),
             }
         } else {
             Self {
@@ -50,10 +50,10 @@ impl ThemeTokens {
                 accent_hex,
                 accent_muted_hex,
                 attention_hex: "#D97706".to_string(),
-                surface_bg: "rgba(248, 251, 255, 0.36)".to_string(),
-                border_color: "rgba(15, 23, 42, 0.15)".to_string(),
+                surface_bg: "rgba(255, 255, 255, 0.18)".to_string(),
+                border_color: "rgba(15, 23, 42, 0.14)".to_string(),
                 text_primary: "rgba(15, 23, 42, 0.92)".to_string(),
-                text_muted: "rgba(15, 23, 42, 0.60)".to_string(),
+                text_muted: "rgba(15, 23, 42, 0.62)".to_string(),
             }
         }
     }

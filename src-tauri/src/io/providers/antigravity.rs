@@ -9,9 +9,14 @@ use std::time::{Duration, Instant};
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 
+use serde::Deserialize;
+
 use crate::domain::attention::{evaluate_attention_state, AttentionSignals};
 use crate::domain::detector::{DetectionRoots, FsProbe};
-use crate::domain::parser::{build_local_activity_fallback, parse_agy_usage_json, ParsedQuota};
+use crate::domain::parser::{
+    build_local_activity_fallback, parse_agy_usage_json, parse_antigravity_quota_summary,
+    ParsedQuota,
+};
 use crate::io::fs_probe::WindowsFsProbe;
 use crate::io::providers::{has_running_process, latest_mtime_secs, ProviderAdapter};
 use crate::models::provider::{ProviderId, ProviderSnapshot};
@@ -20,8 +25,9 @@ pub struct AntigravityAdapter;
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-const AGY_CACHE_TTL: Duration = Duration::from_secs(60);
+const QUOTA_CACHE_TTL: Duration = Duration::from_secs(30);
 const AGY_TIMEOUT: Duration = Duration::from_secs(5);
+const RPC_TIMEOUT: Duration = Duration::from_millis(1500);
 const TRANSCRIPT_TAIL_BYTES: u64 = 65_536;
 
 struct AgyCache {
@@ -30,6 +36,75 @@ struct AgyCache {
 }
 
 static AGY_CACHE: Mutex<Option<AgyCache>> = Mutex::new(None);
+
+#[derive(Debug, Deserialize)]
+struct DaemonHubFile {
+    #[serde(rename = "httpPort")]
+    http_port: Option<u16>,
+    #[serde(rename = "csrfToken")]
+    csrf_token: Option<String>,
+}
+
+fn query_daemon_rpc_usage(roots: &DetectionRoots, now_unix_secs: i64) -> Option<ParsedQuota> {
+    let daemon_dir = roots.user_profile.join(r".gemini\antigravity\daemon");
+    let entries = fs::read_dir(daemon_dir).ok()?;
+
+    let mut hub_files: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name();
+        let name_str = name.to_string_lossy();
+        if name_str.starts_with("hub_") && name_str.ends_with(".json") {
+            if let Ok(meta) = entry.metadata() {
+                if let Ok(mtime) = meta.modified() {
+                    hub_files.push((mtime, path));
+                }
+            }
+        }
+    }
+    hub_files.sort_by_key(|a| std::cmp::Reverse(a.0));
+
+    let client = reqwest::blocking::Client::builder()
+        .timeout(RPC_TIMEOUT)
+        .build()
+        .ok()?;
+
+    for (_, hub_path) in hub_files.into_iter().take(5) {
+        let Ok(raw) = fs::read_to_string(&hub_path) else {
+            continue;
+        };
+        let Ok(hub) = serde_json::from_str::<DaemonHubFile>(&raw) else {
+            continue;
+        };
+        let (Some(port), Some(csrf)) = (hub.http_port, hub.csrf_token) else {
+            continue;
+        };
+        if csrf.trim().is_empty() || port == 0 {
+            continue;
+        }
+        let url = format!(
+            "http://127.0.0.1:{port}/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary"
+        );
+        let resp = client
+            .post(&url)
+            .header("Content-Type", "application/json")
+            .header("x-codeium-csrf-token", csrf)
+            .header("Connect-Protocol-Version", "1")
+            .body(r#"{"metadata":{"ideName":"antigravity","extensionName":"antigravity","locale":"en"}}"#)
+            .send();
+
+        if let Ok(ok_resp) = resp {
+            if ok_resp.status().is_success() {
+                if let Ok(body) = ok_resp.text() {
+                    if let Ok(parsed) = parse_antigravity_quota_summary(&body, now_unix_secs) {
+                        return Some(parsed);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
 
 fn run_agy_with_timeout(agy_bin: &Path) -> Option<String> {
     let mut cmd = Command::new(agy_bin);
@@ -63,22 +138,27 @@ fn run_agy_with_timeout(agy_bin: &Path) -> Option<String> {
     }
 }
 
-fn query_agy_cli_usage_cached(now_unix_secs: i64) -> Option<ParsedQuota> {
+fn query_antigravity_usage_cached(
+    roots: &DetectionRoots,
+    now_unix_secs: i64,
+) -> Option<ParsedQuota> {
     {
         let guard = AGY_CACHE.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(cached) = guard.as_ref() {
-            if cached.fetched_at.elapsed() < AGY_CACHE_TTL {
+            if cached.fetched_at.elapsed() < QUOTA_CACHE_TTL {
                 return cached.quota.clone();
             }
         }
     }
 
-    let probe = WindowsFsProbe;
-    let quota = probe
-        .find_in_path("agy.exe")
-        .or_else(|| probe.find_in_path("agy.cmd"))
-        .and_then(|bin| run_agy_with_timeout(&bin))
-        .and_then(|stdout| parse_agy_usage_json(&stdout, now_unix_secs).ok());
+    let quota = query_daemon_rpc_usage(roots, now_unix_secs).or_else(|| {
+        let probe = WindowsFsProbe;
+        probe
+            .find_in_path("agy.exe")
+            .or_else(|| probe.find_in_path("agy.cmd"))
+            .and_then(|bin| run_agy_with_timeout(&bin))
+            .and_then(|stdout| parse_agy_usage_json(&stdout, now_unix_secs).ok())
+    });
 
     let mut guard = AGY_CACHE.lock().unwrap_or_else(|e| e.into_inner());
     *guard = Some(AgyCache {
@@ -123,7 +203,6 @@ fn detect_pending_antigravity_input(brain_dir: &Path) -> Option<i64> {
 
     let mut lines = text.lines();
     if tail_start > 0 {
-        // Discard potentially truncated first line when seeking mid-file.
         let _ = lines.next();
     }
 
@@ -146,7 +225,7 @@ impl ProviderAdapter for AntigravityAdapter {
         running_procs: &HashSet<String>,
         now_unix_secs: i64,
     ) -> ProviderSnapshot {
-        let parsed = query_agy_cli_usage_cached(now_unix_secs).unwrap_or_else(|| {
+        let parsed = query_antigravity_usage_cached(roots, now_unix_secs).unwrap_or_else(|| {
             build_local_activity_fallback(ProviderId::Antigravity, "antigravity-local")
         });
 

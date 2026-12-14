@@ -168,6 +168,145 @@ pub fn parse_claude_oauth_usage(raw: &str, now_unix_secs: i64) -> Result<ParsedQ
     })
 }
 
+#[derive(Debug, Deserialize)]
+struct AntigravityQuotaSummaryEnvelope {
+    response: Option<AntigravityQuotaSummaryBody>,
+    #[serde(default)]
+    groups: Vec<AntigravityQuotaGroup>,
+}
+
+#[derive(Debug, Deserialize)]
+struct AntigravityQuotaSummaryBody {
+    #[serde(default)]
+    groups: Vec<AntigravityQuotaGroup>,
+}
+
+#[derive(Debug, Deserialize)]
+struct AntigravityQuotaGroup {
+    #[serde(rename = "displayName", default)]
+    display_name: String,
+    #[serde(default)]
+    buckets: Vec<AntigravityQuotaBucket>,
+}
+
+#[derive(Debug, Deserialize)]
+struct AntigravityQuotaBucket {
+    #[serde(rename = "bucketId", default)]
+    bucket_id: String,
+    #[serde(default)]
+    window: String,
+    #[serde(rename = "remainingFraction")]
+    remaining_fraction: Option<f64>,
+    #[serde(rename = "resetTime")]
+    reset_time: Option<String>,
+}
+
+/// Parses Antigravity local `RetrieveUserQuotaSummary` JSON response into Gemini & Partner pools.
+pub fn parse_antigravity_quota_summary(
+    raw: &str,
+    now_unix_secs: i64,
+) -> Result<ParsedQuota, String> {
+    let envelope: AntigravityQuotaSummaryEnvelope = serde_json::from_str(raw)
+        .map_err(|e| format!("invalid antigravity quota summary json: {e}"))?;
+    let groups = envelope
+        .response
+        .map(|r| r.groups)
+        .filter(|g| !g.is_empty())
+        .unwrap_or(envelope.groups);
+    if groups.is_empty() {
+        return Err("empty antigravity quota groups".to_string());
+    }
+
+    let mut gemini_5h: Option<QuotaWindow> = None;
+    let mut gemini_7d: Option<QuotaWindow> = None;
+    let mut partner_5h: Option<QuotaWindow> = None;
+    let mut partner_7d: Option<QuotaWindow> = None;
+
+    for group in groups {
+        let is_gemini = group.display_name.to_ascii_lowercase().contains("gemini");
+        for bucket in group.buckets {
+            let is_5h =
+                bucket.window.eq_ignore_ascii_case("5h") || bucket.bucket_id.ends_with("-5h");
+            let kind = if is_5h {
+                WindowKind::Short
+            } else {
+                WindowKind::Weekly
+            };
+            let used_pct = bucket
+                .remaining_fraction
+                .map(|rem| clamp_percent((1.0 - rem) * 100.0));
+            let resets_label = bucket
+                .reset_time
+                .as_deref()
+                .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+                .map(|dt| format_reset_label(dt.timestamp(), now_unix_secs, kind))
+                .unwrap_or_else(|| "--".to_string());
+
+            if is_gemini || bucket.bucket_id.starts_with("gemini") {
+                let row = QuotaWindow {
+                    label: if is_5h { "Gemini 5h" } else { "Gemini 7d" }.to_string(),
+                    kind,
+                    used_percent: used_pct,
+                    resets_label,
+                };
+                if is_5h {
+                    gemini_5h = Some(row);
+                } else {
+                    gemini_7d = Some(row);
+                }
+            } else {
+                let row = QuotaWindow {
+                    label: if is_5h { "Partner 5h" } else { "Partner 7d" }.to_string(),
+                    kind,
+                    used_percent: used_pct,
+                    resets_label,
+                };
+                if is_5h {
+                    partner_5h = Some(row);
+                } else {
+                    partner_7d = Some(row);
+                }
+            }
+        }
+    }
+
+    let primary_percent = gemini_5h
+        .as_ref()
+        .and_then(|w| w.used_percent)
+        .or_else(|| partner_5h.as_ref().and_then(|w| w.used_percent));
+    let weekly_percent = gemini_7d
+        .as_ref()
+        .and_then(|w| w.used_percent)
+        .or_else(|| partner_7d.as_ref().and_then(|w| w.used_percent));
+
+    let mut windows = Vec::new();
+    if let Some(w) = gemini_5h {
+        windows.push(w);
+    }
+    if let Some(w) = gemini_7d {
+        windows.push(w);
+    }
+    if let Some(w) = partner_5h {
+        if w.used_percent.is_some_and(|p| p >= 0.5) {
+            windows.push(w);
+        }
+    }
+    if let Some(w) = partner_7d {
+        windows.push(w);
+    }
+
+    if windows.is_empty() {
+        return Err("no usable antigravity quota buckets".to_string());
+    }
+
+    Ok(ParsedQuota {
+        primary_percent,
+        weekly_percent,
+        windows,
+        data_source: "antigravity-rpc".to_string(),
+    })
+}
+
 /// Parses `agy usage --json` output into Antigravity Gemini/Partner quota windows.
 pub fn parse_agy_usage_json(raw: &str, now_unix_secs: i64) -> Result<ParsedQuota, String> {
     let root: AgyUsageRoot =
@@ -326,6 +465,39 @@ mod tests {
         let parsed = parse_agy_usage_json(payload, now).expect("valid agy payload");
         assert_eq!(parsed.primary_percent, Some(28.0));
         assert_eq!(parsed.weekly_percent, Some(54.0));
+        assert_eq!(parsed.windows.len(), 3);
+        assert_eq!(parsed.windows[0].label, "Gemini 5h");
+        assert_eq!(parsed.windows[1].label, "Gemini 7d");
+        assert_eq!(parsed.windows[2].label, "Partner 7d");
+    }
+
+    #[test]
+    fn parses_antigravity_quota_summary_groups() {
+        let now = 1_765_720_000_i64;
+        let payload = r#"{
+            "response": {
+                "groups": [
+                    {
+                        "displayName": "Gemini Models",
+                        "buckets": [
+                            { "bucketId": "gemini-weekly", "window": "weekly", "remainingFraction": 0.385, "resetTime": "2025-12-20T09:30:50Z" },
+                            { "bucketId": "gemini-5h", "window": "5h", "remainingFraction": 0.735, "resetTime": "2025-12-14T15:55:55Z" }
+                        ]
+                    },
+                    {
+                        "displayName": "Claude and GPT models",
+                        "buckets": [
+                            { "bucketId": "3p-weekly", "window": "weekly", "remainingFraction": 0.979, "resetTime": "2025-12-20T16:30:58Z" },
+                            { "bucketId": "3p-5h", "window": "5h", "remainingFraction": 1.0 }
+                        ]
+                    }
+                ]
+            }
+        }"#;
+        let parsed = parse_antigravity_quota_summary(payload, now).expect("valid antigravity rpc");
+        assert_eq!(parsed.data_source, "antigravity-rpc");
+        assert!((parsed.primary_percent.unwrap() - 26.5).abs() < 0.01);
+        assert!((parsed.weekly_percent.unwrap() - 61.5).abs() < 0.01);
         assert_eq!(parsed.windows.len(), 3);
         assert_eq!(parsed.windows[0].label, "Gemini 5h");
         assert_eq!(parsed.windows[1].label, "Gemini 7d");

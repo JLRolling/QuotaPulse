@@ -94,9 +94,9 @@ mod tests {
         };
         let pill_100 = compute_pill_rect(taskbar_100, 2, 1.0);
         assert_eq!(pill_100.x, 10);
-        assert_eq!(pill_100.height, 36);
-        assert_eq!(pill_100.y, 1038);
-        assert!(pill_100.width >= 160 && pill_100.width <= 190);
+        assert_eq!(pill_100.height, 32);
+        assert_eq!(pill_100.y, 1040);
+        assert!(pill_100.width >= 150 && pill_100.width <= 180);
 
         let taskbar_150 = PixelRect {
             x: 0,
@@ -106,17 +106,17 @@ mod tests {
         };
         let pill_150 = compute_pill_rect(taskbar_150, 2, 1.5);
         assert_eq!(pill_150.x, 15);
-        assert_eq!(pill_150.height, 54);
-        assert_eq!(pill_150.y, 2097);
+        assert_eq!(pill_150.height, 48);
+        assert_eq!(pill_150.y, 2100);
     }
 
     #[test]
     fn computes_local_pill_rect_inside_shell_tray_wnd() {
         let local_100 = compute_pill_local_rect(48, 2, 1.0);
         assert_eq!(local_100.x, 10);
-        assert_eq!(local_100.y, 6);
-        assert_eq!(local_100.height, 36);
-        assert_eq!(local_100.width, 172);
+        assert_eq!(local_100.y, 8);
+        assert_eq!(local_100.height, 32);
+        assert_eq!(local_100.width, 160);
     }
 
     #[test]

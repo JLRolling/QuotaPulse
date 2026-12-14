@@ -30,9 +30,9 @@ pub const PILL_WINDOW_LABEL: &str = "pill";
 pub const FLYOUT_WINDOW_LABEL: &str = "flyout";
 
 /// Logical pill dimensions per detected provider slot.
-pub const PILL_SLOT_WIDTH_PX: f64 = 78.0;
-pub const PILL_BASE_PADDING_PX: f64 = 16.0;
-pub const PILL_HEIGHT_PX: f64 = 36.0;
+pub const PILL_SLOT_WIDTH_PX: f64 = 74.0;
+pub const PILL_BASE_PADDING_PX: f64 = 12.0;
+pub const PILL_HEIGHT_PX: f64 = 32.0;
 pub const PILL_LEFT_MARGIN_PX: f64 = 10.0;
 
 /// Logical flyout dimensions.
