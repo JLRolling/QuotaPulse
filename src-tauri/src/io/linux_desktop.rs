@@ -10,11 +10,13 @@ use std::path::Path;
 use std::process::Command;
 
 #[cfg(target_os = "linux")]
+use crate::config::constants::FLYOUT_BASE_HEIGHT_PX;
+#[cfg(target_os = "linux")]
 use crate::config::settings::TaskbarPlacement;
 #[cfg(target_os = "linux")]
 use crate::domain::detector::{resolve_launch_target_for_os, FsProbe, LaunchTarget, TargetOs};
 #[cfg(target_os = "linux")]
-use crate::domain::layout::{flyout_metrics, FLYOUT_BASE_HEIGHT_PX};
+use crate::domain::layout::flyout_metrics;
 #[cfg(target_os = "linux")]
 use crate::domain::linux_bar::compute_linux_flyout_position;
 #[cfg(target_os = "linux")]

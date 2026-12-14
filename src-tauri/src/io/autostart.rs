@@ -3,6 +3,7 @@ use std::ffi::OsStr;
 #[cfg(windows)]
 use std::os::windows::ffi::OsStrExt;
 
+#[cfg(windows)]
 use crate::config::constants::{AUTOSTART_VALUE_NAME, WINDOWS_RUN_REG_PATH};
 
 /// Updates `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` for QuotaPulse autostart.

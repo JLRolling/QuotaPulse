@@ -102,6 +102,13 @@ pub fn cleanup_stale_update_artifacts() {
             }
         }
     }
+    if let Some(appimage) = std::env::var_os("APPIMAGE").filter(|v| !v.is_empty()) {
+        let appimage_path = PathBuf::from(appimage);
+        let backup = PathBuf::from(format!("{}{OLD_BACKUP_SUFFIX}", appimage_path.display()));
+        if backup.is_file() {
+            let _ = fs::remove_file(backup);
+        }
+    }
     clean_stale_files_in(&std::env::temp_dir(), "QuotaPulse-");
     if let Some(dir) = updates_dir() {
         let current_setup = format!("QuotaPulse-{}-setup.exe", env!("CARGO_PKG_VERSION"));
@@ -548,17 +555,6 @@ pub fn apply_staged_update(mut staged: StagedUpdate) -> Result<(), String> {
 pub fn download_and_install_update(info: &UpdateInfo) -> Result<(), String> {
     let staged = stage_verified_update(info)?;
     apply_staged_update(staged)
-}
-
-#[cfg(target_os = "linux")]
-pub fn cleanup_stale_update_artifacts() {
-    if let Some(appimage) = std::env::var_os("APPIMAGE").filter(|v| !v.is_empty()) {
-        let appimage_path = PathBuf::from(appimage);
-        let backup = PathBuf::from(format!("{}{OLD_BACKUP_SUFFIX}", appimage_path.display()));
-        if backup.is_file() {
-            let _ = fs::remove_file(backup);
-        }
-    }
 }
 
 /// Stages and SHA-256 verifies an AppImage update on Linux.

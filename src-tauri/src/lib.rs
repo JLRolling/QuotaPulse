@@ -193,8 +193,11 @@ pub fn run() {
             }
             #[cfg(target_os = "linux")]
             {
-                let initial_snap = shared_state.inner.blocking_read().clone();
-                io::linux_tray::update_linux_tray_and_waybar(app.handle(), &initial_snap);
+                if let Ok(guard) = shared_state.inner.try_read() {
+                    let initial_snap = guard.clone();
+                    drop(guard);
+                    io::linux_tray::update_linux_tray_and_waybar(app.handle(), &initial_snap);
+                }
                 let sock_app = app.handle().clone();
                 let sock_state = shared_state.clone();
                 io::linux_single_instance::start_single_instance_listener(move || {
