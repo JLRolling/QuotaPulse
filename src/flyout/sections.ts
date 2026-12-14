@@ -15,7 +15,28 @@ import {
     refreshIconMarkup,
 } from "../icons.ts";
 import { providerQuotaSeverity, quotaSeverity, type QuotaSeverity } from "../quotaStatus.ts";
+import {
+    reconcileChildren,
+    setAttrIfChanged,
+    setClassIfChanged,
+    setTextIfChanged,
+} from "./reconcile.ts";
 import { flyoutState } from "./state.ts";
+
+interface RenderCallbacks {
+    t: UiDictionary;
+    onApplySnapshot: (snap: AppSnapshot_Serialize) => void;
+    onRender: () => void;
+}
+
+const providerBindings = new WeakMap<
+    HTMLElement,
+    { provider: ProviderSnapshot_Serialize; t: UiDictionary; onRender: () => void }
+>();
+const checkboxHandlers = new WeakMap<HTMLInputElement, (enabled: boolean) => void>();
+const placementHandlers = new WeakMap<HTMLButtonElement, () => void>();
+const panelCallbacks = new WeakMap<HTMLElement, RenderCallbacks>();
+const updateInfoBindings = new WeakMap<HTMLElement, UpdateInfo>();
 
 export function formatAge(updatedUnixMs: number | null, t: UiDictionary): string {
     if (updatedUnixMs === null) return t.waitingForData;
@@ -59,15 +80,14 @@ function statusTag(
     return badges.length > 1 ? h("span", "provider-badges", ...badges) : statusNode;
 }
 
-function quotaRow(
+function syncQuotaRow(
+    existing: HTMLElement | undefined,
     window: QuotaWindow_Serialize,
     locale: UiLocale,
     t: UiDictionary,
 ): HTMLElement {
     const clamped = clampPercent(window.usedPercent);
     const sev = quotaSeverity(window.usedPercent);
-    const fill = h("div", "bar-fill");
-    fill.style.width = `${clamped ?? 0}%`;
     const barClass = window.kind === "short" ? "bar-short" : "bar-weekly";
     const pctText = formatPercent(window.usedPercent);
     const labelText = t.windowLabel(window.label);
@@ -76,25 +96,56 @@ function quotaRow(
         sev === "exhausted" && resetText !== t.resettingLabel && resetText !== t.localFallback
             ? t.resetInPrefix(resetText)
             : resetText;
-    const track = h("div", `flat-bar ${barClass}`, fill);
-    track.setAttribute("role", "progressbar");
-    track.setAttribute("aria-valuemin", "0");
-    track.setAttribute("aria-valuemax", "100");
-    track.setAttribute("aria-valuenow", clamped === null ? "0" : String(Math.round(clamped)));
-    track.setAttribute("aria-label", t.progressAria(labelText, pctText));
 
     const rowClasses = ["quota-row"];
     if (sev === "warning") rowClasses.push("is-warning");
     if (sev === "exhausted") rowClasses.push("is-exhausted");
+    const rowClassName = rowClasses.join(" ");
+    const barClassName = `flat-bar ${barClass}`;
+    const widthPct = `${clamped ?? 0}%`;
+    const ariaVal = clamped === null ? "0" : String(Math.round(clamped));
+    const ariaLabel = t.progressAria(labelText, pctText);
 
-    return h(
+    if (existing) {
+        setClassIfChanged(existing, rowClassName);
+        const labelEl = existing.querySelector<HTMLElement>(".quota-label");
+        const pctEl = existing.querySelector<HTMLElement>(".quota-percent");
+        const trackEl = existing.querySelector<HTMLElement>(".flat-bar");
+        const fillEl = existing.querySelector<HTMLElement>(".bar-fill");
+        const resetEl = existing.querySelector<HTMLElement>(".quota-reset");
+        if (labelEl && pctEl && trackEl && fillEl && resetEl) {
+            setTextIfChanged(labelEl, labelText);
+            setTextIfChanged(pctEl, pctText);
+            setClassIfChanged(trackEl, barClassName);
+            setAttrIfChanged(trackEl, "aria-valuenow", ariaVal);
+            setAttrIfChanged(trackEl, "aria-label", ariaLabel);
+            if (fillEl.style.width !== widthPct) {
+                fillEl.style.width = widthPct;
+            }
+            setTextIfChanged(resetEl, resetDisplay);
+            return existing;
+        }
+    }
+
+    const fill = h("div", "bar-fill");
+    fill.style.width = widthPct;
+    const track = h("div", barClassName, fill);
+    track.setAttribute("role", "progressbar");
+    track.setAttribute("aria-valuemin", "0");
+    track.setAttribute("aria-valuemax", "100");
+    track.setAttribute("aria-valuenow", ariaVal);
+    track.setAttribute("aria-label", ariaLabel);
+
+    const row = h(
         "div",
-        rowClasses.join(" "),
+        rowClassName,
         h("span", "quota-label", labelText),
         h("span", "quota-percent", pctText),
         track,
         h("span", "quota-reset", resetDisplay),
     );
+    row.dataset.windowKey = `${window.kind}:${window.label}`;
+    return row;
 }
 
 function focusProvider(
@@ -110,7 +161,8 @@ function focusProvider(
     });
 }
 
-export function providerSection(
+export function syncProviderSection(
+    existing: HTMLElement | undefined,
     provider: ProviderSnapshot_Serialize,
     locale: UiLocale,
     t: UiDictionary,
@@ -119,6 +171,10 @@ export function providerSection(
     const isActivityOnly = provider.displayMode === "activity";
     const cardSeverity = providerQuotaSeverity(provider);
     const detailText = (provider.detailLabel ?? "").trim();
+    const isStale =
+        provider.displayMode === "quota" &&
+        (provider.dataSource.endsWith("-stale") || provider.dataSource.endsWith("-cached"));
+
     const classes = ["provider"];
     if (provider.attention === "working") classes.push("provider-working");
     if (cardSeverity === "warning") classes.push("provider-warning");
@@ -127,81 +183,126 @@ export function providerSection(
         classes.push("provider-activity");
         if (detailText.length > 0) classes.push("has-detail");
     }
+    const sectionClassName = classes.join(" ");
+    const ariaLabel = provider.canFocusWindow
+        ? t.focusActionHint(provider.name)
+        : t.launchActionHint(provider.name);
+    const statusSig = `${provider.attention}|${cardSeverity}|${isStale ? "1" : "0"}|${locale}`;
 
-    const head = h(
-        "div",
-        "provider-head",
-        h(
+    let section = existing;
+    if (!section) {
+        const head = h(
             "div",
-            "provider-title",
-            svgIcon(providerIconMarkup(provider.id)),
-            h("span", "provider-name", provider.name),
-        ),
-        statusTag(provider, cardSeverity, t),
-    );
+            "provider-head",
+            h(
+                "div",
+                "provider-title",
+                svgIcon(providerIconMarkup(provider.id)),
+                h("span", "provider-name", provider.name),
+            ),
+            statusTag(provider, cardSeverity, t),
+        );
+        head.dataset.statusSig = statusSig;
 
-    const bodyNodes: HTMLElement[] = [head];
-    if (isActivityOnly) {
-        if (detailText.length > 0) {
-            const detail = h("div", "provider-detail", detailText);
-            detail.title = detailText;
-            bodyNodes.push(detail);
-        }
-    } else {
-        bodyNodes.push(...provider.windows.map((w) => quotaRow(w, locale, t)));
+        section = h("section", sectionClassName, head);
+        section.dataset.sectionKey = `provider:${provider.id}`;
+        section.dataset.focusKey = `provider:${provider.id}`;
+        section.setAttribute("role", "button");
+        section.tabIndex = 0;
+
+        const targetSection = section;
+        section.addEventListener("click", () => {
+            const bound = providerBindings.get(targetSection);
+            if (bound) focusProvider(bound.provider, bound.t, bound.onRender);
+        });
+        section.addEventListener("keydown", (event) => {
+            if (event.key === "Enter" || event.key === " ") {
+                event.preventDefault();
+                const bound = providerBindings.get(targetSection);
+                if (bound) focusProvider(bound.provider, bound.t, bound.onRender);
+            }
+        });
     }
 
-    const section = h("section", classes.join(" "), ...bodyNodes);
-    section.dataset.focusKey = `provider:${provider.id}`;
-    section.setAttribute("role", "button");
-    section.setAttribute(
-        "aria-label",
-        provider.canFocusWindow
-            ? t.focusActionHint(provider.name)
-            : t.launchActionHint(provider.name),
-    );
-    section.tabIndex = 0;
-    section.addEventListener("click", () => focusProvider(provider, t, onRender));
-    section.addEventListener("keydown", (event) => {
-        if (event.key === "Enter" || event.key === " ") {
-            event.preventDefault();
-            focusProvider(provider, t, onRender);
+    providerBindings.set(section, { provider, t, onRender });
+    setClassIfChanged(section, sectionClassName);
+    setAttrIfChanged(section, "aria-label", ariaLabel);
+
+    const head = section.firstElementChild as HTMLElement;
+    const nameEl = head.querySelector<HTMLElement>(".provider-name");
+    if (nameEl) {
+        setTextIfChanged(nameEl, provider.name);
+    }
+    if (head.dataset.statusSig !== statusSig) {
+        head.dataset.statusSig = statusSig;
+        const oldStatus = head.children[1];
+        const nextStatus = statusTag(provider, cardSeverity, t);
+        if (oldStatus) {
+            oldStatus.replaceWith(nextStatus);
+        } else {
+            head.append(nextStatus);
         }
-    });
+    }
+
+    const bodyChildren: HTMLElement[] = [head];
+    if (isActivityOnly) {
+        if (detailText.length > 0) {
+            let detail = section.querySelector<HTMLElement>(":scope > .provider-detail");
+            if (!detail) {
+                detail = h("div", "provider-detail", detailText);
+            } else {
+                setTextIfChanged(detail, detailText);
+            }
+            if (detail.title !== detailText) {
+                detail.title = detailText;
+            }
+            bodyChildren.push(detail);
+        }
+    } else {
+        const existingRows = new Map<string, HTMLElement>();
+        for (const child of Array.from(section.children)) {
+            if (child instanceof HTMLElement && child.dataset.windowKey) {
+                existingRows.set(child.dataset.windowKey, child);
+            }
+        }
+        for (const w of provider.windows) {
+            const wKey = `${w.kind}:${w.label}`;
+            bodyChildren.push(syncQuotaRow(existingRows.get(wKey), w, locale, t));
+        }
+    }
+
+    reconcileChildren(section, bodyChildren);
     return section;
 }
 
-export function emptyStateSection(
+export function syncEmptyStateSection(
+    existing: HTMLElement | undefined,
     t: UiDictionary,
     onApplySnapshot: (snap: AppSnapshot_Serialize) => void,
     onRender: () => void,
 ): HTMLElement {
-    const refreshButton = h(
-        "button",
-        "refresh-button",
-        flyoutState.scanning ? t.emptyScanning : t.emptyScanAgain,
-    );
+    const btnText = flyoutState.scanning ? t.emptyScanning : t.emptyScanAgain;
+
+    if (existing) {
+        panelCallbacks.set(existing, { t, onApplySnapshot, onRender });
+        const titleEl = existing.querySelector<HTMLElement>(".empty-state-title");
+        const descEl = existing.querySelector<HTMLElement>(".empty-state-desc");
+        const btnEl = existing.querySelector<HTMLButtonElement>(".refresh-button");
+        if (titleEl && descEl && btnEl) {
+            setTextIfChanged(titleEl, t.emptyTitle);
+            setTextIfChanged(descEl, t.emptyDescription);
+            setTextIfChanged(btnEl, btnText);
+            btnEl.disabled = flyoutState.scanning;
+            return existing;
+        }
+    }
+
+    const refreshButton = h("button", "refresh-button", btnText);
     refreshButton.type = "button";
     refreshButton.disabled = flyoutState.scanning;
     refreshButton.dataset.focusKey = "refresh";
-    refreshButton.addEventListener("click", () => {
-        if (flyoutState.scanning) return;
-        flyoutState.scanning = true;
-        flyoutState.errorBanner = null;
-        onRender();
-        void commands
-            .refreshNow()
-            .then((snap) => {
-                flyoutState.scanning = false;
-                onApplySnapshot(snap);
-            })
-            .catch(() => {
-                flyoutState.scanning = false;
-                onRender();
-            });
-    });
 
-    return h(
+    const section = h(
         "section",
         "empty-state",
         svgIcon(emptyStateIconMarkup(), "empty-state-icon"),
@@ -209,9 +310,31 @@ export function emptyStateSection(
         h("p", "empty-state-desc", t.emptyDescription),
         refreshButton,
     );
+    section.dataset.sectionKey = "emptyState";
+    panelCallbacks.set(section, { t, onApplySnapshot, onRender });
+
+    refreshButton.addEventListener("click", () => {
+        const cb = panelCallbacks.get(section);
+        if (!cb || flyoutState.scanning) return;
+        flyoutState.scanning = true;
+        flyoutState.errorBanner = null;
+        cb.onRender();
+        void commands
+            .refreshNow()
+            .then((snap) => {
+                flyoutState.scanning = false;
+                cb.onApplySnapshot(snap);
+            })
+            .catch(() => {
+                flyoutState.scanning = false;
+                cb.onRender();
+            });
+    });
+
+    return section;
 }
 
-function checkbox(
+function createCheckbox(
     key: string,
     label: string,
     checked: boolean,
@@ -222,8 +345,36 @@ function checkbox(
     input.checked = checked;
     input.disabled = flyoutState.savingSetting;
     input.dataset.focusKey = key;
-    input.addEventListener("change", () => onChange(input.checked));
-    return h("label", "setting", input, h("span", undefined, label));
+    checkboxHandlers.set(input, onChange);
+    input.addEventListener("change", () => {
+        checkboxHandlers.get(input)?.(input.checked);
+    });
+    const row = h("label", "setting", input, h("span", undefined, label));
+    row.dataset.settingKey = key;
+    return row;
+}
+
+function updateCheckbox(
+    panel: HTMLElement,
+    key: string,
+    label: string,
+    checked: boolean,
+    onChange: (enabled: boolean) => void,
+): void {
+    const row = panel.querySelector<HTMLElement>(`[data-setting-key="${CSS.escape(key)}"]`);
+    if (!row) return;
+    const input = row.querySelector<HTMLInputElement>("input");
+    const span = row.querySelector<HTMLElement>("span");
+    if (input) {
+        checkboxHandlers.set(input, onChange);
+        if (input.checked !== checked) input.checked = checked;
+        if (input.disabled !== flyoutState.savingSetting) {
+            input.disabled = flyoutState.savingSetting;
+        }
+    }
+    if (span) {
+        setTextIfChanged(span, label);
+    }
 }
 
 function toggleSetting(
@@ -248,7 +399,7 @@ function toggleSetting(
         });
 }
 
-function placementSelector(
+function createPlacementSelector(
     snapshot: AppSnapshot_Serialize,
     t: UiDictionary,
     onApplySnapshot: (snap: AppSnapshot_Serialize) => void,
@@ -265,59 +416,115 @@ function placementSelector(
         btn.type = "button";
         btn.disabled = flyoutState.savingSetting;
         btn.dataset.focusKey = `placement:${opt}`;
+        btn.dataset.placementOpt = opt;
         btn.setAttribute("aria-pressed", String(active));
-        btn.addEventListener("click", () => {
-            if (active || flyoutState.savingSetting) return;
+        placementHandlers.set(btn, () => {
+            if (flyoutState.current?.settings.taskbarPlacement === opt || flyoutState.savingSetting) {
+                return;
+            }
             toggleSetting(() => commands.setTaskbarPlacement(opt), t, onApplySnapshot, onRender);
+        });
+        btn.addEventListener("click", () => {
+            placementHandlers.get(btn)?.();
         });
         return btn;
     });
     return h(
         "div",
         "placement-row",
-        h("span", undefined, t.placementLabel),
+        h("span", "placement-label", t.placementLabel),
         h("div", "placement-group", ...buttons),
     );
 }
 
-export function updateBannerSection(
+function updatePlacementSelector(
+    panel: HTMLElement,
+    snapshot: AppSnapshot_Serialize,
+    t: UiDictionary,
+    onApplySnapshot: (snap: AppSnapshot_Serialize) => void,
+    onRender: () => void,
+): void {
+    const labelEl = panel.querySelector<HTMLElement>(".placement-label");
+    if (labelEl) setTextIfChanged(labelEl, t.placementLabel);
+
+    const options: TaskbarPlacement[] = ["auto", "left", "beforeTray"];
+    for (const opt of options) {
+        const btn = panel.querySelector<HTMLButtonElement>(
+            `button[data-placement-opt="${opt}"]`,
+        );
+        if (!btn) continue;
+        const active = snapshot.settings.taskbarPlacement === opt;
+        setClassIfChanged(btn, active ? "placement-btn is-active" : "placement-btn");
+        setTextIfChanged(btn, t.placementOptions[opt]);
+        btn.disabled = flyoutState.savingSetting;
+        setAttrIfChanged(btn, "aria-pressed", String(active));
+        placementHandlers.set(btn, () => {
+            if (flyoutState.current?.settings.taskbarPlacement === opt || flyoutState.savingSetting) {
+                return;
+            }
+            toggleSetting(() => commands.setTaskbarPlacement(opt), t, onApplySnapshot, onRender);
+        });
+    }
+}
+
+export function syncUpdateBannerSection(
+    existing: HTMLElement | undefined,
     info: UpdateInfo,
     t: UiDictionary,
     onRender: () => void,
 ): HTMLElement {
-    const installBtn = h(
-        "button",
-        "update-install-btn",
-        flyoutState.installingUpdate ? t.updateInstalling : t.updateInstallBtn,
-    );
+    const btnText = flyoutState.installingUpdate ? t.updateInstalling : t.updateInstallBtn;
+    const titleText = t.updateAvailableTitle(info.version);
+
+    if (existing) {
+        updateInfoBindings.set(existing, info);
+        panelCallbacks.set(existing, { t, onApplySnapshot: () => undefined, onRender });
+        const textEl = existing.querySelector<HTMLElement>(".update-banner-text");
+        const btnEl = existing.querySelector<HTMLButtonElement>(".update-install-btn");
+        if (textEl && btnEl) {
+            setTextIfChanged(textEl, titleText);
+            setTextIfChanged(btnEl, btnText);
+            btnEl.disabled = flyoutState.installingUpdate;
+            return existing;
+        }
+    }
+
+    const installBtn = h("button", "update-install-btn", btnText);
     installBtn.type = "button";
     installBtn.disabled = flyoutState.installingUpdate;
     installBtn.dataset.focusKey = "installUpdate";
+
+    const banner = h(
+        "div",
+        "update-banner",
+        h("span", "update-banner-text", titleText),
+        installBtn,
+    );
+    banner.dataset.sectionKey = "updateBanner";
+    updateInfoBindings.set(banner, info);
+    panelCallbacks.set(banner, { t, onApplySnapshot: () => undefined, onRender });
+
     installBtn.addEventListener("click", () => {
-        if (flyoutState.installingUpdate) return;
+        const cb = panelCallbacks.get(banner);
+        if (!cb || flyoutState.installingUpdate) return;
         flyoutState.installingUpdate = true;
         flyoutState.errorBanner = null;
-        onRender();
+        cb.onRender();
         void commands.installUpdate().catch((err) => {
             flyoutState.installingUpdate = false;
             const msg = err instanceof Error ? err.message : String(err);
-            flyoutState.errorBanner = `${t.updateErrorPrefix}: ${msg}`;
-            onRender();
+            flyoutState.errorBanner = `${cb.t.updateErrorPrefix}: ${msg}`;
+            cb.onRender();
         });
     });
 
-    return h(
-        "div",
-        "update-banner",
-        h("span", "update-banner-text", t.updateAvailableTitle(info.version)),
-        installBtn,
-    );
+    return banner;
 }
 
-function versionRow(
+function createVersionRow(
+    panel: HTMLElement,
     snapshot: AppSnapshot_Serialize,
     t: UiDictionary,
-    onRender: () => void,
 ): HTMLElement {
     const checkBtn = h(
         "button",
@@ -328,25 +535,26 @@ function versionRow(
     checkBtn.disabled = flyoutState.checkingUpdates || flyoutState.installingUpdate;
     checkBtn.dataset.focusKey = "checkUpdates";
     checkBtn.addEventListener("click", () => {
-        if (flyoutState.checkingUpdates) return;
+        const cb = panelCallbacks.get(panel);
+        if (!cb || flyoutState.checkingUpdates) return;
         flyoutState.checkingUpdates = true;
         flyoutState.updateCheckNote = null;
         flyoutState.errorBanner = null;
-        onRender();
+        cb.onRender();
         void commands
             .checkForUpdates()
             .then((found) => {
                 flyoutState.checkingUpdates = false;
                 if (!found) {
-                    flyoutState.updateCheckNote = t.updateUpToDate;
+                    flyoutState.updateCheckNote = cb.t.updateUpToDate;
                 }
-                onRender();
+                cb.onRender();
             })
             .catch((err) => {
                 flyoutState.checkingUpdates = false;
                 const msg = err instanceof Error ? err.message : String(err);
-                flyoutState.errorBanner = `${t.updateErrorPrefix}: ${msg}`;
-                onRender();
+                flyoutState.errorBanner = `${cb.t.updateErrorPrefix}: ${msg}`;
+                cb.onRender();
             });
     });
 
@@ -357,97 +565,204 @@ function versionRow(
     return h("div", "version-row", meta, checkBtn);
 }
 
-export function settingsPanel(
+function updateVersionRow(
+    panel: HTMLElement,
+    snapshot: AppSnapshot_Serialize,
+    t: UiDictionary,
+): void {
+    const tagEl = panel.querySelector<HTMLElement>(".version-tag");
+    if (tagEl) setTextIfChanged(tagEl, `v${snapshot.appVersion}`);
+
+    const metaEl = panel.querySelector<HTMLElement>(".version-meta");
+    if (metaEl) {
+        const noteText =
+            flyoutState.updateCheckNote && !snapshot.updateAvailable
+                ? flyoutState.updateCheckNote
+                : null;
+        const noteEl = metaEl.querySelector<HTMLElement>(".version-note");
+        if (noteText) {
+            if (noteEl) {
+                setTextIfChanged(noteEl, noteText);
+            } else {
+                metaEl.append(h("span", "version-note", noteText));
+            }
+        } else if (noteEl) {
+            noteEl.remove();
+        }
+    }
+
+    const checkBtn = panel.querySelector<HTMLButtonElement>(".check-updates-btn");
+    if (checkBtn) {
+        setTextIfChanged(checkBtn, flyoutState.checkingUpdates ? t.updateChecking : t.updateCheckBtn);
+        checkBtn.disabled = flyoutState.checkingUpdates || flyoutState.installingUpdate;
+    }
+}
+
+export function syncSettingsPanel(
+    existing: HTMLElement | undefined,
     snapshot: AppSnapshot_Serialize,
     t: UiDictionary,
     onApplySnapshot: (snap: AppSnapshot_Serialize) => void,
     onRender: () => void,
 ): HTMLElement {
-    return h(
-        "div",
-        "settings",
-        checkbox("setting:autostart", t.autostartLabel, snapshot.settings.autostartEnabled, (enabled) =>
+    if (existing) {
+        panelCallbacks.set(existing, { t, onApplySnapshot, onRender });
+        updateCheckbox(existing, "setting:autostart", t.autostartLabel, snapshot.settings.autostartEnabled, (enabled) =>
+            toggleSetting(() => commands.setAutostart(enabled), t, onApplySnapshot, onRender),
+        );
+        updateCheckbox(
+            existing,
+            "setting:claudeHooks",
+            t.claudeHooksLabel,
+            snapshot.settings.claudeHooksEnabled,
+            (enabled) =>
+                toggleSetting(() => commands.setClaudeHooks(enabled), t, onApplySnapshot, onRender),
+        );
+        updateCheckbox(
+            existing,
+            "setting:autoUpdate",
+            t.autoUpdateLabel,
+            snapshot.settings.autoUpdateEnabled,
+            (enabled) =>
+                toggleSetting(() => commands.setAutoUpdate(enabled), t, onApplySnapshot, onRender),
+        );
+        updatePlacementSelector(existing, snapshot, t, onApplySnapshot, onRender);
+        updateVersionRow(existing, snapshot, t);
+        return existing;
+    }
+
+    const panel = h("div", "settings");
+    panel.dataset.sectionKey = "settings";
+    panelCallbacks.set(panel, { t, onApplySnapshot, onRender });
+    panel.append(
+        createCheckbox("setting:autostart", t.autostartLabel, snapshot.settings.autostartEnabled, (enabled) =>
             toggleSetting(() => commands.setAutostart(enabled), t, onApplySnapshot, onRender),
         ),
-        checkbox(
+        createCheckbox(
             "setting:claudeHooks",
             t.claudeHooksLabel,
             snapshot.settings.claudeHooksEnabled,
             (enabled) =>
                 toggleSetting(() => commands.setClaudeHooks(enabled), t, onApplySnapshot, onRender),
         ),
-        checkbox(
+        createCheckbox(
             "setting:autoUpdate",
             t.autoUpdateLabel,
             snapshot.settings.autoUpdateEnabled,
             (enabled) =>
                 toggleSetting(() => commands.setAutoUpdate(enabled), t, onApplySnapshot, onRender),
         ),
-        placementSelector(snapshot, t, onApplySnapshot, onRender),
-        versionRow(snapshot, t, onRender),
+        createPlacementSelector(snapshot, t, onApplySnapshot, onRender),
+        createVersionRow(panel, snapshot, t),
     );
+    return panel;
 }
 
-export function headerSection(
+export function syncHeaderSection(
+    existing: HTMLElement | undefined,
     snapshot: AppSnapshot_Serialize,
     t: UiDictionary,
     onRender: () => void,
 ): HTMLElement {
+    const detectedText = t.detected(snapshot.detectedCount);
+    const expanded = String(flyoutState.settingsOpen);
+
+    if (existing) {
+        panelCallbacks.set(existing, { t, onApplySnapshot: () => undefined, onRender });
+        const detectedEl = existing.querySelector<HTMLElement>(".detected");
+        const gearEl = existing.querySelector<HTMLButtonElement>(".gear-button");
+        if (detectedEl && gearEl) {
+            setTextIfChanged(detectedEl, detectedText);
+            if (gearEl.title !== t.settingsAria) gearEl.title = t.settingsAria;
+            setAttrIfChanged(gearEl, "aria-label", t.settingsAria);
+            setAttrIfChanged(gearEl, "aria-expanded", expanded);
+            return existing;
+        }
+    }
+
     const gear = h("button", "gear-button");
     gear.type = "button";
     gear.dataset.focusKey = "gear";
     gear.title = t.settingsAria;
     gear.setAttribute("aria-label", t.settingsAria);
-    gear.setAttribute("aria-expanded", String(flyoutState.settingsOpen));
+    gear.setAttribute("aria-expanded", expanded);
     gear.append(svgIcon(gearIconMarkup()));
-    gear.addEventListener("click", () => {
-        flyoutState.settingsOpen = !flyoutState.settingsOpen;
-        void commands.setFlyoutSettingsOpen(flyoutState.settingsOpen).catch(() => undefined);
-        onRender();
-    });
-    return h(
+
+    const header = h(
         "header",
         "flyout-header",
         h("span", "flyout-title", "QuotaPulse"),
-        h("div", "flyout-meta", h("span", "detected", t.detected(snapshot.detectedCount)), gear),
+        h("div", "flyout-meta", h("span", "detected", detectedText), gear),
     );
+    header.dataset.sectionKey = "header";
+    panelCallbacks.set(header, { t, onApplySnapshot: () => undefined, onRender });
+
+    gear.addEventListener("click", () => {
+        const cb = panelCallbacks.get(header);
+        flyoutState.settingsOpen = !flyoutState.settingsOpen;
+        void commands.setFlyoutSettingsOpen(flyoutState.settingsOpen).catch(() => undefined);
+        cb?.onRender();
+    });
+
+    return header;
 }
 
-export function footerSection(
+export function syncFooterSection(
+    existing: HTMLElement | undefined,
     snapshot: AppSnapshot_Serialize,
     t: UiDictionary,
     onApplySnapshot: (snap: AppSnapshot_Serialize) => void,
     onRender: () => void,
 ): HTMLElement {
-    const ageSpan = h("span", "footer-age", formatAge(snapshot.updatedUnixMs, t));
+    const ageText = formatAge(snapshot.updatedUnixMs, t);
+    const btnClass = flyoutState.scanning ? "footer-refresh-btn is-spinning" : "footer-refresh-btn";
+
+    if (existing) {
+        panelCallbacks.set(existing, { t, onApplySnapshot, onRender });
+        const ageEl = existing.querySelector<HTMLElement>("#updated-label");
+        const btnEl = existing.querySelector<HTMLButtonElement>(".footer-refresh-btn");
+        if (ageEl && btnEl) {
+            setTextIfChanged(ageEl, ageText);
+            setClassIfChanged(btnEl, btnClass);
+            btnEl.disabled = flyoutState.scanning;
+            if (btnEl.title !== t.refreshNowAria) btnEl.title = t.refreshNowAria;
+            setAttrIfChanged(btnEl, "aria-label", t.refreshNowAria);
+            return existing;
+        }
+    }
+
+    const ageSpan = h("span", "footer-age", ageText);
     ageSpan.id = "updated-label";
 
-    const refreshBtn = h(
-        "button",
-        flyoutState.scanning ? "footer-refresh-btn is-spinning" : "footer-refresh-btn",
-    );
+    const refreshBtn = h("button", btnClass);
     refreshBtn.type = "button";
     refreshBtn.disabled = flyoutState.scanning;
     refreshBtn.dataset.focusKey = "footerRefresh";
     refreshBtn.title = t.refreshNowAria;
     refreshBtn.setAttribute("aria-label", t.refreshNowAria);
     refreshBtn.append(svgIcon(refreshIconMarkup()));
+
+    const footer = h("footer", "flyout-footer", ageSpan, refreshBtn);
+    footer.dataset.sectionKey = "footer";
+    panelCallbacks.set(footer, { t, onApplySnapshot, onRender });
+
     refreshBtn.addEventListener("click", () => {
-        if (flyoutState.scanning) return;
+        const cb = panelCallbacks.get(footer);
+        if (!cb || flyoutState.scanning) return;
         flyoutState.scanning = true;
         flyoutState.errorBanner = null;
-        onRender();
+        cb.onRender();
         void commands
             .refreshNow()
             .then((snap) => {
                 flyoutState.scanning = false;
-                onApplySnapshot(snap);
+                cb.onApplySnapshot(snap);
             })
             .catch(() => {
                 flyoutState.scanning = false;
-                onRender();
+                cb.onRender();
             });
     });
 
-    return h("footer", "flyout-footer", ageSpan, refreshBtn);
+    return footer;
 }

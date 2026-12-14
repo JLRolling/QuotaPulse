@@ -177,8 +177,10 @@ pub fn position_flyout_window(
     placement: TaskbarPlacement,
     activate: bool,
 ) {
+    use windows::Win32::Foundation::RECT;
     use windows::Win32::UI::WindowsAndMessaging::{
-        SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE, SWP_SHOWWINDOW,
+        GetWindowRect, IsWindowVisible, SetWindowPos, HWND_TOPMOST, SET_WINDOW_POS_FLAGS,
+        SWP_NOACTIVATE, SWP_SHOWWINDOW,
     };
 
     let Some((_, geom)) = query_taskbar_geometry() else {
@@ -194,13 +196,21 @@ pub fn position_flyout_window(
         settings_open,
         has_update_banner,
     );
-    let flags = if activate {
-        SWP_SHOWWINDOW
-    } else {
-        SWP_NOACTIVATE | SWP_SHOWWINDOW
-    };
     if let Ok(hwnd) = window.hwnd() {
         unsafe {
+            let already_visible = IsWindowVisible(hwnd).as_bool();
+            if already_visible && !activate {
+                let mut current = RECT::default();
+                if GetWindowRect(hwnd, &mut current).is_ok() && rect_to_pixel(current) == flyout {
+                    return;
+                }
+            }
+            let flags = match (already_visible, activate) {
+                (true, true) => SET_WINDOW_POS_FLAGS(0),
+                (true, false) => SWP_NOACTIVATE,
+                (false, true) => SWP_SHOWWINDOW,
+                (false, false) => SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            };
             let _ = SetWindowPos(
                 hwnd,
                 Some(HWND_TOPMOST),

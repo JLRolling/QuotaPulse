@@ -32,7 +32,9 @@ export async function startFlyout(): Promise<void> {
         flyoutState.lastBlurredAt = Date.now();
     });
     window.addEventListener("focus", () => {
-        if (Date.now() - flyoutState.lastBlurredAt > 120) {
+        const blurredAt = flyoutState.lastBlurredAt;
+        if (blurredAt > 0 && Date.now() - blurredAt > 120) {
+            flyoutState.lastBlurredAt = 0;
             triggerRevealAnimation(root);
             root.focus({ preventScroll: true });
         }

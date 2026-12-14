@@ -2,14 +2,15 @@ import type { AppSnapshot_Serialize, ProviderId } from "../bindings";
 import { h } from "../dom";
 import { getDictionary } from "../i18n";
 import { applyThemeTokens } from "../theme";
+import { reconcileChildren, setTextIfChanged } from "./reconcile";
 import {
-    emptyStateSection,
-    footerSection,
     formatAge,
-    headerSection,
-    providerSection,
-    settingsPanel,
-    updateBannerSection,
+    syncEmptyStateSection,
+    syncFooterSection,
+    syncHeaderSection,
+    syncProviderSection,
+    syncSettingsPanel,
+    syncUpdateBannerSection,
 } from "./sections";
 import { flyoutState } from "./state";
 
@@ -36,53 +37,85 @@ export function renderFlyout(root: HTMLElement): void {
     const snapshot = flyoutState.current;
     if (snapshot === null) return;
 
-    const activeFocusKey =
-        document.activeElement instanceof HTMLElement
-            ? document.activeElement.dataset.focusKey
-            : undefined;
-
     const { locale, t } = getDictionary(snapshot.locale);
-    document.documentElement.lang = locale;
-    root.tabIndex = -1;
+    if (document.documentElement.lang !== locale) {
+        document.documentElement.lang = locale;
+    }
+    if (root.tabIndex !== -1) {
+        root.tabIndex = -1;
+    }
+
+    const existing = new Map<string, HTMLElement>();
+    for (const child of Array.from(root.children)) {
+        if (child instanceof HTMLElement && child.dataset.sectionKey) {
+            existing.set(child.dataset.sectionKey, child);
+        }
+    }
 
     const onRender = (): void => renderFlyout(root);
     const onApplySnapshot = (next: AppSnapshot_Serialize): void => applySnapshot(root, next);
 
-    const liveRegion = h("div", "sr-only", flyoutState.liveAnnouncement);
-    liveRegion.setAttribute("aria-live", "polite");
+    let liveRegion = existing.get("live");
+    if (!liveRegion) {
+        liveRegion = h("div", "sr-only", flyoutState.liveAnnouncement);
+        liveRegion.dataset.sectionKey = "live";
+        liveRegion.setAttribute("aria-live", "polite");
+    } else {
+        setTextIfChanged(liveRegion, flyoutState.liveAnnouncement);
+    }
 
-    const children: HTMLElement[] = [liveRegion, headerSection(snapshot, t, onRender)];
+    const children: HTMLElement[] = [
+        liveRegion,
+        syncHeaderSection(existing.get("header"), snapshot, t, onRender),
+    ];
     if (flyoutState.errorBanner) {
-        const alertBox = h("div", "inline-alert", flyoutState.errorBanner);
-        alertBox.setAttribute("role", "alert");
+        let alertBox = existing.get("alert");
+        if (!alertBox) {
+            alertBox = h("div", "inline-alert", flyoutState.errorBanner);
+            alertBox.dataset.sectionKey = "alert";
+            alertBox.setAttribute("role", "alert");
+        } else {
+            setTextIfChanged(alertBox, flyoutState.errorBanner);
+        }
         children.push(alertBox);
     }
     if (flyoutState.settingsOpen) {
-        children.push(settingsPanel(snapshot, t, onApplySnapshot, onRender));
+        children.push(
+            syncSettingsPanel(existing.get("settings"), snapshot, t, onApplySnapshot, onRender),
+        );
     }
     if (snapshot.updateAvailable) {
-        children.push(updateBannerSection(snapshot.updateAvailable, t, onRender));
+        children.push(
+            syncUpdateBannerSection(
+                existing.get("updateBanner"),
+                snapshot.updateAvailable,
+                t,
+                onRender,
+            ),
+        );
     }
     if (snapshot.providers.length === 0) {
-        children.push(emptyStateSection(t, onApplySnapshot, onRender));
-    } else {
-        children.push(...snapshot.providers.map((p) => providerSection(p, locale, t, onRender)));
-    }
-    children.push(footerSection(snapshot, t, onApplySnapshot, onRender));
-    root.replaceChildren(...children);
-
-    if (activeFocusKey) {
-        const restored = root.querySelector<HTMLElement>(
-            `[data-focus-key="${CSS.escape(activeFocusKey)}"]`,
+        children.push(
+            syncEmptyStateSection(existing.get("emptyState"), t, onApplySnapshot, onRender),
         );
-        restored?.focus();
+    } else {
+        for (const p of snapshot.providers) {
+            children.push(
+                syncProviderSection(existing.get(`provider:${p.id}`), p, locale, t, onRender),
+            );
+        }
     }
+    children.push(
+        syncFooterSection(existing.get("footer"), snapshot, t, onApplySnapshot, onRender),
+    );
+
+    reconcileChildren(root, children);
 }
 
 export function refreshAge(): void {
     const label = document.getElementById("updated-label");
     if (label && flyoutState.current) {
         const { t } = getDictionary(flyoutState.current.locale);
-        label.textContent = formatAge(flyoutState.current.updatedUnixMs, t);
+        setTextIfChanged(label, formatAge(flyoutState.current.updatedUnixMs, t));
     }
 }

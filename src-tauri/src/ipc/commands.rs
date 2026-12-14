@@ -152,7 +152,7 @@ pub async fn set_flyout_settings_open(
     if let Some(flyout) = app.get_webview_window(FLYOUT_WINDOW_LABEL) {
         if flyout.is_visible().unwrap_or(false) {
             let snapshot = state.inner.read().await.clone();
-            reposition_flyout(&flyout, &snapshot, open, true);
+            reposition_flyout(&flyout, &snapshot, open, false);
         }
     }
     Ok(())
@@ -258,7 +258,7 @@ pub async fn set_taskbar_placement(
     if let Some(ref f) = flyout {
         if f.is_visible().unwrap_or(false) {
             let settings_open = state.settings_open.load(Ordering::Relaxed);
-            reposition_flyout(f, &snapshot, settings_open, true);
+            reposition_flyout(f, &snapshot, settings_open, false);
         }
     }
     let _ = snapshot.emit(&app);
@@ -284,7 +284,7 @@ pub async fn check_for_updates(
     if let Some(flyout) = app.get_webview_window(FLYOUT_WINDOW_LABEL) {
         if flyout.is_visible().unwrap_or(false) {
             let settings_open = state.settings_open.load(Ordering::Relaxed);
-            reposition_flyout(&flyout, &snapshot, settings_open, true);
+            reposition_flyout(&flyout, &snapshot, settings_open, false);
         }
     }
     let _ = snapshot.emit(&app);

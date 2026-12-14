@@ -235,8 +235,20 @@ pub fn position_flyout_window(
         )
     };
 
-    let _ = window.set_size(tauri::PhysicalSize::new(phys_w, phys_h));
-    let _ = window.set_position(tauri::PhysicalPosition::new(fx, fy));
+    if window
+        .outer_size()
+        .ok()
+        .is_none_or(|s| s.width != phys_w || s.height != phys_h)
+    {
+        let _ = window.set_size(tauri::PhysicalSize::new(phys_w, phys_h));
+    }
+    if window
+        .outer_position()
+        .ok()
+        .is_none_or(|p| p.x != fx || p.y != fy)
+    {
+        let _ = window.set_position(tauri::PhysicalPosition::new(fx, fy));
+    }
 }
 
 #[cfg(target_os = "linux")]

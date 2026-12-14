@@ -81,8 +81,30 @@ function renderActivitySlot(provider: ProviderSnapshot): HTMLElement {
     return slot;
 }
 
+let lastStripRenderKey: string | null = null;
+
+function stripRenderKey(snapshot: AppSnapshot): string {
+    return snapshot.providers
+        .map((p) =>
+            [
+                p.id,
+                p.displayMode,
+                p.attention,
+                p.primaryPercent ?? "",
+                p.weeklyPercent ?? "",
+            ].join(":"),
+        )
+        .join("|");
+}
+
 function renderStrip(root: HTMLElement, snapshot: AppSnapshot): void {
     applyThemeTokens(snapshot.theme);
+    const key = stripRenderKey(snapshot);
+    if (key === lastStripRenderKey) {
+        return;
+    }
+    lastStripRenderKey = key;
+
     const frag = document.createDocumentFragment();
 
     if (snapshot.providers.length === 0) {
