@@ -82,7 +82,7 @@ impl ProviderAdapter for CodexAdapter {
             now_unix_secs,
         );
         let last_activity_at = latest_mtime_secs(&roots.user_profile.join(".codex"), 3);
-        let process_running = has_running_process(running_procs, &["codex.exe"]);
+        let process_running = has_running_process(running_procs, &["codex.exe", "codex"]);
 
         let attention = evaluate_attention_state(
             &AttentionSignals {

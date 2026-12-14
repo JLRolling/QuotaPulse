@@ -59,7 +59,11 @@ struct DaemonHubFile {
 }
 
 fn query_daemon_rpc_usage(roots: &DetectionRoots, now_unix_secs: i64) -> Option<ParsedQuota> {
-    let daemon_dir = roots.user_profile.join(r".gemini\antigravity\daemon");
+    let daemon_dir = roots
+        .user_profile
+        .join(".gemini")
+        .join("antigravity")
+        .join("daemon");
     let entries = fs::read_dir(daemon_dir).ok()?;
 
     let mut hub_files: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
@@ -181,6 +185,7 @@ fn query_antigravity_usage_cached(
         probe
             .find_in_path("agy.exe")
             .or_else(|| probe.find_in_path("agy.cmd"))
+            .or_else(|| probe.find_in_path("agy"))
             .and_then(|bin| run_agy_with_timeout(&bin))
             .and_then(|stdout| parse_agy_usage_json(&stdout, now_unix_secs).ok())
     });
@@ -203,7 +208,9 @@ fn detect_brain_activity_and_input(brain_dir: &Path) -> (Option<i64>, Option<i64
     for entry in entries.flatten() {
         let transcript = entry
             .path()
-            .join(r".system_generated\logs\transcript.jsonl");
+            .join(".system_generated")
+            .join("logs")
+            .join("transcript.jsonl");
         if let Ok(meta) = fs::metadata(&transcript) {
             if let Ok(mtime) = meta.modified() {
                 if newest.as_ref().is_none_or(|(best, _)| mtime > *best) {
@@ -275,7 +282,10 @@ impl ProviderAdapter for AntigravityAdapter {
         now_unix_secs: i64,
         force_refresh: bool,
     ) -> ProviderSnapshot {
-        let process_running = has_running_process(running_procs, &["Antigravity.exe", "agy.exe"]);
+        let process_running = has_running_process(
+            running_procs,
+            &["Antigravity.exe", "agy.exe", "antigravity", "agy"],
+        );
         let live = query_antigravity_usage_cached(
             roots,
             now_unix_secs,
@@ -290,7 +300,11 @@ impl ProviderAdapter for AntigravityAdapter {
             now_unix_secs,
         );
 
-        let brain_dir = roots.user_profile.join(r".gemini\antigravity\brain");
+        let brain_dir = roots
+            .user_profile
+            .join(".gemini")
+            .join("antigravity")
+            .join("brain");
         let (last_activity_at, needs_input_at) = detect_brain_activity_and_input(&brain_dir);
 
         let attention = evaluate_attention_state(

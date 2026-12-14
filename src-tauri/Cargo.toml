@@ -46,6 +46,9 @@ windows = { version = "0.62.2", features = [
     "Foundation",
 ] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+tauri = { version = "2", features = ["linux-ksni"] }
+
 [profile.release]
 opt-level = "z"
 lto = true

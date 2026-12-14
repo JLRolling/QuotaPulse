@@ -56,14 +56,26 @@ fn query_ollama_ps() -> Option<OllamaPsSnapshot> {
 }
 
 fn server_log_mtime_secs(roots: &DetectionRoots) -> Option<i64> {
-    let log_path = roots.local_app_data.join("Ollama").join("server.log");
-    fs::metadata(log_path)
-        .ok()?
-        .modified()
-        .ok()?
-        .duration_since(UNIX_EPOCH)
-        .ok()
-        .map(|d| d.as_secs() as i64)
+    let candidates = [
+        roots.local_app_data.join("Ollama").join("server.log"),
+        roots
+            .user_profile
+            .join(".ollama")
+            .join("logs")
+            .join("server.log"),
+    ];
+    candidates
+        .into_iter()
+        .filter_map(|p| {
+            fs::metadata(p)
+                .ok()?
+                .modified()
+                .ok()?
+                .duration_since(UNIX_EPOCH)
+                .ok()
+                .map(|d| d.as_secs() as i64)
+        })
+        .max()
 }
 
 fn evaluate_ollama_working(
@@ -106,7 +118,8 @@ impl ProviderAdapter for OllamaAdapter {
         running_procs: &HashSet<String>,
         now_unix_secs: i64,
     ) -> ProviderSnapshot {
-        let process_running = has_running_process(running_procs, &["ollama.exe", "ollama app.exe"]);
+        let process_running =
+            has_running_process(running_procs, &["ollama.exe", "ollama app.exe", "ollama"]);
         if !process_running {
             return ProviderSnapshot {
                 id: ProviderId::Ollama,

@@ -10,14 +10,12 @@ use crate::config::settings::{app_data_dir, save_settings_to};
 use crate::domain::detector::detect_installed_providers;
 use crate::io::autostart::set_windows_autostart;
 use crate::io::fs_probe::{env_detection_roots, WindowsFsProbe};
+use crate::io::platform::{
+    detect_ui_locale, focus_provider_window, position_flyout_window, snapshot_running_processes,
+    try_read_theme_tokens, update_status_surface,
+};
 use crate::io::providers;
 use crate::io::providers::claude::configure_claude_hooks;
-use crate::io::win_locale::detect_windows_ui_locale;
-use crate::io::win_taskbar::{
-    focus_provider_window, position_flyout_window, snapshot_running_processes,
-};
-use crate::io::win_taskbar_strip::update_taskbar_strip;
-use crate::io::win_theme::try_read_windows_theme_tokens;
 use crate::models::app_state::{AppSnapshot, SharedState, UpdateInfo};
 use crate::models::provider::{AgentAttentionState, ProviderId};
 use crate::models::theme::ThemeTokens;
@@ -40,12 +38,12 @@ pub async fn refresh_snapshot_internal(
         let now_secs = Utc::now().timestamp();
         let data =
             providers::collect_all(&detected, &roots, &running_procs, now_secs, force_refresh);
-        let theme = try_read_windows_theme_tokens();
-        let locale = detect_windows_ui_locale();
+        let theme = try_read_theme_tokens();
+        let locale = detect_ui_locale();
         (data, theme, locale)
     })
     .await
-    .unwrap_or_else(|_| (Vec::new(), None, detect_windows_ui_locale()));
+    .unwrap_or_else(|_| (Vec::new(), None, detect_ui_locale()));
 
     if !hooks_enabled {
         for provider in &mut providers_data {
@@ -70,7 +68,7 @@ pub async fn refresh_snapshot_internal(
     };
 
     let flyout = app.get_webview_window(FLYOUT_WINDOW_LABEL);
-    update_taskbar_strip(&snapshot, flyout.as_ref());
+    update_status_surface(app, &snapshot, flyout.as_ref());
 
     let _ = snapshot.emit(app);
     snapshot
@@ -256,7 +254,7 @@ pub async fn set_taskbar_placement(
         guard.clone()
     };
     let flyout = app.get_webview_window(FLYOUT_WINDOW_LABEL);
-    update_taskbar_strip(&snapshot, flyout.as_ref());
+    update_status_surface(&app, &snapshot, flyout.as_ref());
     if let Some(ref f) = flyout {
         if f.is_visible().unwrap_or(false) {
             let settings_open = state.settings_open.load(Ordering::Relaxed);

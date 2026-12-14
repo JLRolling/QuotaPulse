@@ -46,6 +46,11 @@
         "languages": ["English", "Polish"],
         "installerHooks": "nsis/hooks.nsh"
       }
+    },
+    "linux": {
+      "deb": {
+        "depends": ["libwebkit2gtk-4.1-0"]
+      }
     }
   }
 }

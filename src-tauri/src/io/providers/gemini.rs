@@ -26,13 +26,14 @@ impl ProviderAdapter for GeminiAdapter {
             "gemini-local",
             now_unix_secs,
         );
-        let cli_mtime = latest_mtime_secs(&roots.user_profile.join(r".gemini\tmp"), 2);
-        let desktop_mtime = latest_mtime_secs(&roots.roaming_app_data.join(r"gemini\Network"), 1);
+        let cli_mtime = latest_mtime_secs(&roots.user_profile.join(".gemini").join("tmp"), 2);
+        let desktop_mtime =
+            latest_mtime_secs(&roots.roaming_app_data.join("gemini").join("Network"), 1);
         let last_activity_at = match (cli_mtime, desktop_mtime) {
             (Some(a), Some(b)) => Some(a.max(b)),
             (a, b) => a.or(b),
         };
-        let process_running = has_running_process(running_procs, &["gemini.exe"]);
+        let process_running = has_running_process(running_procs, &["gemini.exe", "gemini"]);
 
         let attention = evaluate_attention_state(
             &AttentionSignals {

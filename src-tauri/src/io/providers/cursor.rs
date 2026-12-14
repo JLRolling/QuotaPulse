@@ -34,7 +34,7 @@ impl ProviderAdapter for CursorAdapter {
             .join("User")
             .join("workspaceStorage");
         let last_activity_at = latest_mtime_secs(&workspace_storage, 2);
-        let process_running = has_running_process(running_procs, &["Cursor.exe"]);
+        let process_running = has_running_process(running_procs, &["Cursor.exe", "cursor"]);
 
         let attention = evaluate_attention_state(
             &AttentionSignals {

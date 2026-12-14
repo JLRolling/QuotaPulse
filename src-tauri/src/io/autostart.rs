@@ -77,7 +77,39 @@ pub fn set_windows_autostart(enabled: bool) -> Result<(), String> {
     }
 }
 
-#[cfg(not(windows))]
+/// Updates `~/.config/autostart/quotapulse.desktop` on Linux.
+#[cfg(target_os = "linux")]
+pub fn set_windows_autostart(enabled: bool) -> Result<(), String> {
+    use std::fs;
+
+    let config_dir =
+        dirs::config_dir().ok_or_else(|| "cannot resolve XDG config directory".to_string())?;
+    let autostart_dir = config_dir.join("autostart");
+    let desktop_path = autostart_dir.join("quotapulse.desktop");
+
+    if !enabled {
+        if desktop_path.exists() {
+            fs::remove_file(&desktop_path)
+                .map_err(|e| format!("failed to remove XDG autostart entry: {e}"))?;
+        }
+        return Ok(());
+    }
+
+    let exec_path = std::env::var_os("APPIMAGE")
+        .filter(|v| !v.is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::current_exe().ok())
+        .ok_or_else(|| "cannot resolve QuotaPulse executable path".to_string())?;
+
+    fs::create_dir_all(&autostart_dir)
+        .map_err(|e| format!("failed to create autostart dir: {e}"))?;
+    let contents = crate::domain::linux_bar::render_autostart_desktop(&exec_path);
+    let tmp = desktop_path.with_extension("desktop.tmp");
+    fs::write(&tmp, contents).map_err(|e| format!("failed to write autostart entry: {e}"))?;
+    fs::rename(&tmp, &desktop_path).map_err(|e| format!("failed to commit autostart entry: {e}"))
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn set_windows_autostart(_enabled: bool) -> Result<(), String> {
     Ok(())
 }

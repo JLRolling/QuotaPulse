@@ -6,6 +6,17 @@ use crate::models::app_state::UpdateInfo;
 const ALLOWED_RELEASE_URL_PREFIX: &str = "https://github.com/JLRolling/QuotaPulse/";
 const SETUP_ASSET_NAME: &str = "QuotaPulse-windows-x64-setup.exe";
 const PORTABLE_ASSET_NAME: &str = "QuotaPulse-windows-x64-portable.exe";
+const LINUX_DEB_ASSET_NAME: &str = "QuotaPulse-linux-amd64.deb";
+const LINUX_APPIMAGE_ASSET_NAME: &str = "QuotaPulse-linux-x86_64.AppImage";
+
+/// Target distribution asset preference for GitHub release selection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpdatePlatform {
+    WindowsInstaller,
+    WindowsPortable,
+    LinuxAppImage,
+    LinuxDeb,
+}
 
 /// Installation mode detected for the currently running binary.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -127,11 +138,25 @@ pub fn verify_sha256_reader<R: std::io::Read>(
     Ok(out == expected_hex.to_ascii_lowercase())
 }
 
-/// Parses GitHub `/releases/latest` JSON and returns `UpdateInfo` when a newer verified asset exists.
+/// Parses GitHub `/releases/latest` JSON for Windows installer/portable preference.
 pub fn parse_github_release(
     raw_json: &str,
     current_version: &str,
     prefer_installer: bool,
+) -> Option<UpdateInfo> {
+    let target = if prefer_installer {
+        UpdatePlatform::WindowsInstaller
+    } else {
+        UpdatePlatform::WindowsPortable
+    };
+    parse_github_release_for_target(raw_json, current_version, target)
+}
+
+/// Parses GitHub `/releases/latest` JSON and selects the trusted asset for `target`.
+pub fn parse_github_release_for_target(
+    raw_json: &str,
+    current_version: &str,
+    target: UpdatePlatform,
 ) -> Option<UpdateInfo> {
     let release: GithubReleasePayload = serde_json::from_str(raw_json).ok()?;
     if release.draft || release.prerelease {
@@ -148,20 +173,20 @@ pub fn parse_github_release(
         .filter(|u| is_trusted_release_url(u))
         .unwrap_or_else(|| format!("{ALLOWED_RELEASE_URL_PREFIX}releases"));
 
-    let setup_asset = release.assets.iter().find(|a| a.name == SETUP_ASSET_NAME);
-    let portable_asset = release
-        .assets
-        .iter()
-        .find(|a| a.name == PORTABLE_ASSET_NAME);
-
-    let (asset, is_installer) = if prefer_installer {
-        setup_asset
+    let find_asset = |name: &str| release.assets.iter().find(|a| a.name == name);
+    let (asset, is_installer) = match target {
+        UpdatePlatform::WindowsInstaller => find_asset(SETUP_ASSET_NAME)
             .map(|a| (a, true))
-            .or_else(|| portable_asset.map(|a| (a, false)))?
-    } else {
-        portable_asset
+            .or_else(|| find_asset(PORTABLE_ASSET_NAME).map(|a| (a, false)))?,
+        UpdatePlatform::WindowsPortable => find_asset(PORTABLE_ASSET_NAME)
             .map(|a| (a, false))
-            .or_else(|| setup_asset.map(|a| (a, true)))?
+            .or_else(|| find_asset(SETUP_ASSET_NAME).map(|a| (a, true)))?,
+        UpdatePlatform::LinuxAppImage => find_asset(LINUX_APPIMAGE_ASSET_NAME)
+            .map(|a| (a, false))
+            .or_else(|| find_asset(LINUX_DEB_ASSET_NAME).map(|a| (a, true)))?,
+        UpdatePlatform::LinuxDeb => find_asset(LINUX_DEB_ASSET_NAME)
+            .map(|a| (a, true))
+            .or_else(|| find_asset(LINUX_APPIMAGE_ASSET_NAME).map(|a| (a, false)))?,
     };
 
     if !is_trusted_release_url(&asset.browser_download_url) {
@@ -284,5 +309,38 @@ mod tests {
             r"c:\program files\quotapulse\"
         ));
         assert!(!paths_match_windows_dir("", r"C:\Program Files\QuotaPulse"));
+    }
+
+    #[test]
+    fn selects_linux_appimage_or_deb_asset_with_sha256() {
+        let payload = r#"{
+            "tag_name": "v0.4.0",
+            "html_url": "https://github.com/JLRolling/QuotaPulse/releases/tag/v0.4.0",
+            "draft": false,
+            "prerelease": false,
+            "assets": [
+                {
+                    "name": "QuotaPulse-linux-amd64.deb",
+                    "browser_download_url": "https://github.com/JLRolling/QuotaPulse/releases/download/v0.4.0/QuotaPulse-linux-amd64.deb",
+                    "digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+                },
+                {
+                    "name": "QuotaPulse-linux-x86_64.AppImage",
+                    "browser_download_url": "https://github.com/JLRolling/QuotaPulse/releases/download/v0.4.0/QuotaPulse-linux-x86_64.AppImage",
+                    "digest": "sha256:2222222222222222222222222222222222222222222222222222222222222222"
+                }
+            ]
+        }"#;
+
+        let appimage =
+            parse_github_release_for_target(payload, "0.3.0", UpdatePlatform::LinuxAppImage)
+                .expect("AppImage update expected");
+        assert!(!appimage.is_installer);
+        assert!(appimage.download_url.ends_with(".AppImage"));
+
+        let deb = parse_github_release_for_target(payload, "0.3.0", UpdatePlatform::LinuxDeb)
+            .expect("Deb update expected");
+        assert!(deb.is_installer);
+        assert!(deb.download_url.ends_with(".deb"));
     }
 }

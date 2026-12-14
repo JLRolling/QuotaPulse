@@ -1,0 +1,98 @@
+#[cfg(target_os = "linux")]
+use std::fs;
+#[cfg(target_os = "linux")]
+use std::path::PathBuf;
+#[cfg(target_os = "linux")]
+use std::time::{Duration, SystemTime};
+
+#[cfg(target_os = "linux")]
+use crate::domain::linux_bar::{format_waybar_json, render_linux_tray_rgba};
+#[cfg(target_os = "linux")]
+use crate::models::app_state::AppSnapshot;
+
+pub const MAIN_TRAY_ID: &str = "main";
+
+#[cfg(target_os = "linux")]
+fn waybar_status_path() -> PathBuf {
+    let base = dirs::runtime_dir()
+        .or_else(|| {
+            std::env::var_os("XDG_RUNTIME_DIR")
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+        })
+        .unwrap_or_else(std::env::temp_dir);
+    base.join("quotapulse-waybar.json")
+}
+
+/// Updates the Linux `linux-ksni` StatusNotifierItem icon + tooltip and writes atomic Waybar JSON.
+#[cfg(target_os = "linux")]
+pub fn update_linux_tray_and_waybar(app: &tauri::AppHandle, snapshot: &AppSnapshot) {
+    let waybar_json = format_waybar_json(snapshot);
+    let path = waybar_status_path();
+    let tmp = path.with_extension("json.tmp");
+    if fs::write(&tmp, &waybar_json).is_ok() {
+        let _ = fs::rename(&tmp, &path);
+    }
+
+    if let Some(tray) = app.tray_by_id(MAIN_TRAY_ID) {
+        let rgba = render_linux_tray_rgba(snapshot);
+        let _ = tray.set_icon(Some(tauri::image::Image::new_owned(rgba, 32, 32)));
+        if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&waybar_json) {
+            if let Some(tooltip) = parsed["tooltip"].as_str() {
+                let _ = tray.set_tooltip(Some(tooltip));
+            }
+        }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn update_linux_tray_and_waybar(
+    _app: &tauri::AppHandle,
+    _snapshot: &crate::models::app_state::AppSnapshot,
+) {
+}
+
+/// Handles `--waybar` / `--status-json` CLI invocations by printing single-line Waybar JSON.
+#[cfg(target_os = "linux")]
+pub fn handle_waybar_cli() -> bool {
+    if !std::env::args().any(|a| a == "--waybar" || a == "--status-json") {
+        return false;
+    }
+
+    let path = waybar_status_path();
+    if let Ok(meta) = fs::metadata(&path) {
+        if let Ok(modified) = meta.modified() {
+            if SystemTime::now()
+                .duration_since(modified)
+                .is_ok_and(|age| age <= Duration::from_secs(60))
+            {
+                if let Ok(cached) = fs::read_to_string(&path) {
+                    println!("{}", cached.trim());
+                    return true;
+                }
+            }
+        }
+    }
+
+    let roots = crate::io::fs_probe::env_detection_roots();
+    let detected = crate::domain::detector::detect_installed_providers(
+        &crate::io::fs_probe::WindowsFsProbe,
+        &roots,
+    );
+    let procs = crate::io::linux_desktop::snapshot_running_processes();
+    let now_secs = chrono::Utc::now().timestamp();
+    let providers = crate::io::providers::collect_all(&detected, &roots, &procs, now_secs, false);
+    let snap = AppSnapshot {
+        app_version: env!("CARGO_PKG_VERSION").to_string(),
+        detected_count: providers.len() as u32,
+        providers,
+        ..Default::default()
+    };
+    println!("{}", format_waybar_json(&snap));
+    true
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn handle_waybar_cli() -> bool {
+    false
+}

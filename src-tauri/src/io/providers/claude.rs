@@ -343,8 +343,8 @@ impl ProviderAdapter for ClaudeAdapter {
             .chain(working_at)
             .max()
             .is_some_and(|t| now_unix_secs.saturating_sub(t) <= WORKING_STATE_TTL_SECS);
-        let process_running = has_running_process(running_procs, &["claude.exe"])
-            || (recent_activity && has_running_process(running_procs, &["node.exe"]));
+        let process_running = has_running_process(running_procs, &["claude.exe", "claude"])
+            || (recent_activity && has_running_process(running_procs, &["node.exe", "node"]));
 
         let attention = evaluate_attention_state(
             &AttentionSignals {
@@ -372,6 +372,7 @@ impl ProviderAdapter for ClaudeAdapter {
     }
 }
 
+#[cfg(windows)]
 fn ps_single_quote_escape(path: &Path) -> String {
     path.display().to_string().replace('\'', "''")
 }
@@ -425,17 +426,41 @@ fn apply_quotapulse_hooks(
     status_script: &Path,
     attention_script: &Path,
 ) -> Result<(), String> {
+    apply_quotapulse_hooks_for_os(
+        obj,
+        enabled,
+        status_script,
+        attention_script,
+        cfg!(not(target_os = "linux")),
+    )
+}
+
+fn apply_quotapulse_hooks_for_os(
+    obj: &mut serde_json::Map<String, serde_json::Value>,
+    enabled: bool,
+    status_script: &Path,
+    attention_script: &Path,
+    use_powershell: bool,
+) -> Result<(), String> {
     if enabled {
         let should_write_statusline = match obj.get("statusLine") {
             None => true,
             Some(existing) => entry_has_quotapulse_marker(existing),
         };
         if should_write_statusline {
+            let status_cmd = if use_powershell {
+                format!(
+                    "powershell -NoProfile -ExecutionPolicy Bypass -File \"{}\"",
+                    status_script.display()
+                )
+            } else {
+                format!("sh \"{}\"", status_script.display())
+            };
             obj.insert(
                 "statusLine".to_string(),
                 serde_json::json!({
                     "type": "command",
-                    "command": format!("powershell -NoProfile -ExecutionPolicy Bypass -File \"{}\"", status_script.display())
+                    "command": status_cmd
                 }),
             );
         }
@@ -451,14 +476,15 @@ fn apply_quotapulse_hooks(
             ("Stop", "stop"),
             ("UserPromptSubmit", "working"),
         ] {
-            upsert_hook_entry(
-                hooks,
-                event,
+            let attn_cmd = if use_powershell {
                 format!(
                     "powershell -NoProfile -ExecutionPolicy Bypass -File \"{}\" -Kind {kind}",
                     attention_script.display()
-                ),
-            );
+                )
+            } else {
+                format!("sh \"{}\" {kind}", attention_script.display())
+            };
+            upsert_hook_entry(hooks, event, attn_cmd);
         }
         for legacy in LEGACY_WORK_EVENTS {
             remove_hook_entry(hooks, legacy);
@@ -517,21 +543,30 @@ pub fn configure_claude_hooks(enabled: bool) -> Result<(), String> {
         .as_object_mut()
         .ok_or_else(|| "settings.json root is not an object".to_string())?;
 
-    let data_dir = app_data_dir().ok_or_else(|| "cannot resolve %LOCALAPPDATA%".to_string())?;
+    let data_dir =
+        app_data_dir().ok_or_else(|| "cannot resolve QuotaPulse data directory".to_string())?;
     let events = data_dir.join("events");
     let hooks_dir = data_dir.join("hooks");
     fs::create_dir_all(&events).map_err(|e| format!("failed to create events dir: {e}"))?;
     fs::create_dir_all(&hooks_dir).map_err(|e| format!("failed to create hooks dir: {e}"))?;
 
+    #[cfg(windows)]
+    let (status_name, attention_name) = ("statusline_capture.ps1", "attention_capture.ps1");
+    #[cfg(not(windows))]
+    let (status_name, attention_name) = ("statusline_capture.sh", "attention_capture.sh");
+
+    let status_script = hooks_dir.join(status_name);
+    let attention_script = hooks_dir.join(attention_name);
+
     if enabled {
-        let status_script = hooks_dir.join("statusline_capture.ps1");
-        let attention_script = hooks_dir.join("attention_capture.ps1");
         let status_target = events.join("claude_statusline.json");
         let attention_target = events.join("claude_attention.json");
 
-        // Write UTF-8 without BOM so PowerShell 5.1 does not break strict JSON parsers.
-        let ps_status = format!(
-            "$raw = [Console]::In.ReadToEnd()\n\
+        #[cfg(windows)]
+        let (status_body, attention_body) = {
+            // Write UTF-8 without BOM so PowerShell 5.1 does not break strict JSON parsers.
+            let ps_status = format!(
+                "$raw = [Console]::In.ReadToEnd()\n\
 if ($raw) {{\n\
   $enc = New-Object System.Text.UTF8Encoding $false\n\
   $target = '{}'\n\
@@ -539,10 +574,10 @@ if ($raw) {{\n\
   [System.IO.File]::WriteAllText($tmp, $raw, $enc)\n\
   Move-Item -LiteralPath $tmp -Destination $target -Force\n\
 }}\n",
-            ps_single_quote_escape(&status_target)
-        );
-        let ps_attention = format!(
-            "param([string]$Kind)\n\
+                ps_single_quote_escape(&status_target)
+            );
+            let ps_attention = format!(
+                "param([string]$Kind)\n\
 $raw = [Console]::In.ReadToEnd()\n\
 $payload = $null\n\
 if ($raw) {{ try {{ $payload = $raw | ConvertFrom-Json }} catch {{}} }}\n\
@@ -568,22 +603,32 @@ $enc = New-Object System.Text.UTF8Encoding $false\n\
 $tmp = $path + '.' + $PID + '.tmp'\n\
 [System.IO.File]::WriteAllText($tmp, $json, $enc)\n\
 Move-Item -LiteralPath $tmp -Destination $path -Force\n",
-            ps_single_quote_escape(&attention_target)
+                ps_single_quote_escape(&attention_target)
+            );
+            (ps_status, ps_attention)
+        };
+
+        #[cfg(not(windows))]
+        let (status_body, attention_body) = (
+            crate::domain::linux_bar::render_posix_statusline_hook(&status_target),
+            crate::domain::linux_bar::render_posix_attention_hook(&attention_target),
         );
 
-        fs::write(&status_script, ps_status)
+        fs::write(&status_script, status_body)
             .map_err(|e| format!("failed to write statusline hook script: {e}"))?;
-        fs::write(&attention_script, ps_attention)
+        fs::write(&attention_script, attention_body)
             .map_err(|e| format!("failed to write attention hook script: {e}"))?;
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&status_script, fs::Permissions::from_mode(0o755));
+            let _ = fs::set_permissions(&attention_script, fs::Permissions::from_mode(0o755));
+        }
 
         apply_quotapulse_hooks(obj, true, &status_script, &attention_script)?;
     } else {
-        apply_quotapulse_hooks(
-            obj,
-            false,
-            &hooks_dir.join("statusline_capture.ps1"),
-            &hooks_dir.join("attention_capture.ps1"),
-        )?;
+        apply_quotapulse_hooks(obj, false, &status_script, &attention_script)?;
     }
 
     let formatted = serde_json::to_string_pretty(&root)
@@ -675,5 +720,23 @@ mod tests {
         let out = run(legacy, false);
         assert!(out.get("statusLine").is_none());
         assert!(out["hooks"].as_object().unwrap().is_empty());
+    }
+
+    #[test]
+    fn registers_and_cleans_posix_shell_hooks_on_linux() {
+        let mut root = json!({});
+        let obj = root.as_object_mut().unwrap();
+        let status = Path::new("/home/u/.local/share/QuotaPulse/hooks/statusline_capture.sh");
+        let attn = Path::new("/home/u/.local/share/QuotaPulse/hooks/attention_capture.sh");
+
+        apply_quotapulse_hooks_for_os(obj, true, status, attn, false).unwrap();
+        let sl_cmd = root["statusLine"]["command"].as_str().unwrap();
+        assert!(sl_cmd.starts_with("sh "));
+        assert!(entry_has_quotapulse_marker(&root["statusLine"]));
+
+        apply_quotapulse_hooks_for_os(root.as_object_mut().unwrap(), false, status, attn, false)
+            .unwrap();
+        assert!(root.get("statusLine").is_none());
+        assert!(root["hooks"].as_object().unwrap().is_empty());
     }
 }

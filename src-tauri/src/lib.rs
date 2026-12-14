@@ -54,13 +54,17 @@ pub fn build_specta_registry() -> Builder<tauri::Wry> {
 
 /// Runs the Tauri v2 application lifecycle and exports `src/bindings.ts` in debug builds.
 pub fn run() {
+    if io::linux_tray::handle_waybar_cli() {
+        return;
+    }
+
     if std::env::args().any(|a| a == "--uninstall-cleanup") {
         let _ = io::providers::claude::configure_claude_hooks(false);
         let _ = io::autostart::set_windows_autostart(false);
         return;
     }
 
-    if !io::win_single_instance::acquire_or_activate_existing() {
+    if !io::platform::acquire_or_activate_existing() {
         return;
     }
 
@@ -77,7 +81,7 @@ pub fn run() {
         .unwrap_or_default();
 
     let claude_hooks_enabled = initial_settings.claude_hooks_enabled;
-    let initial_locale = io::win_locale::detect_windows_ui_locale();
+    let initial_locale = io::platform::detect_ui_locale();
     let shared_state = SharedState::default();
     let seed_roots = io::fs_probe::env_detection_roots();
     let seed_detected =
@@ -91,7 +95,7 @@ pub fn run() {
         guard.detected_count = seed_providers.len() as u32;
         guard.providers = seed_providers;
         guard.settings = initial_settings;
-        guard.theme = io::win_theme::read_windows_theme_tokens();
+        guard.theme = io::platform::read_theme_tokens();
         guard.locale = initial_locale.clone();
     }
 
@@ -119,7 +123,8 @@ pub fn run() {
             let quit_item = MenuItem::with_id(app, "quit", quit_label, true, None::<&str>)?;
             let tray_menu = Menu::with_items(app, &[&toggle_item, &quit_item])?;
             let tray_state = shared_state.clone();
-            let _tray = TrayIconBuilder::new()
+            let tray_click_state = shared_state.clone();
+            let _tray = TrayIconBuilder::with_id(io::linux_tray::MAIN_TRAY_ID)
                 .icon(
                     app.default_window_icon()
                         .cloned()
@@ -127,7 +132,10 @@ pub fn run() {
                 )
                 .menu(&tray_menu)
                 .on_menu_event(move |app_handle, event| match event.id.as_ref() {
-                    "quit" => app_handle.exit(0),
+                    "quit" => {
+                        io::platform::release_singleton();
+                        app_handle.exit(0);
+                    }
                     "toggle" => {
                         let handle = app_handle.clone();
                         let st = tray_state.clone();
@@ -137,11 +145,27 @@ pub fn run() {
                     }
                     _ => {}
                 })
+                .on_tray_icon_event(move |tray_icon, event| {
+                    if cfg!(target_os = "linux") {
+                        if let tauri::tray::TrayIconEvent::Click {
+                            button: tauri::tray::MouseButton::Left,
+                            button_state: tauri::tray::MouseButtonState::Up,
+                            ..
+                        } = event
+                        {
+                            let handle = tray_icon.app_handle().clone();
+                            let st = tray_click_state.clone();
+                            tauri::async_runtime::spawn(async move {
+                                let _ = toggle_flyout_internal(&handle, &st).await;
+                            });
+                        }
+                    }
+                })
                 .build(app)?;
 
-            let initial_theme = io::win_theme::read_windows_theme_tokens();
+            let initial_theme = io::platform::read_theme_tokens();
             if let Some(flyout) = app.get_webview_window(FLYOUT_WINDOW_LABEL) {
-                io::win_theme::apply_clear_glass_effect(&flyout, initial_theme.is_dark);
+                io::platform::apply_flyout_glass_effect(&flyout, initial_theme.is_dark);
                 let flyout_handle = flyout.clone();
                 let hide_ts = shared_state.last_flyout_hidden_ms.clone();
                 flyout.on_window_event(move |event| {
@@ -152,23 +176,40 @@ pub fn run() {
                 });
             }
 
-            // Spawn BatteryHub-style native layered child strip inside Shell_TrayWnd (click to open flyout).
-            let click_app = app.handle().clone();
-            let click_state = shared_state.clone();
-            io::win_taskbar_strip::start_taskbar_strip(io::win_taskbar_strip::StripCallbacks {
-                on_click: Box::new(move || {
-                    let handle = click_app.clone();
-                    let st = click_state.clone();
+            // Spawn Windows native taskbar strip or Linux singleton/tray hooks.
+            #[cfg(windows)]
+            {
+                let click_app = app.handle().clone();
+                let click_state = shared_state.clone();
+                io::win_taskbar_strip::start_taskbar_strip(io::win_taskbar_strip::StripCallbacks {
+                    on_click: Box::new(move || {
+                        let handle = click_app.clone();
+                        let st = click_state.clone();
+                        tauri::async_runtime::spawn(async move {
+                            let _ = toggle_flyout_internal(&handle, &st).await;
+                        });
+                    }),
+                });
+            }
+            #[cfg(target_os = "linux")]
+            {
+                let initial_snap = shared_state.inner.blocking_read().clone();
+                io::linux_tray::update_linux_tray_and_waybar(app.handle(), &initial_snap);
+                let sock_app = app.handle().clone();
+                let sock_state = shared_state.clone();
+                io::linux_single_instance::start_single_instance_listener(move || {
+                    let handle = sock_app.clone();
+                    let st = sock_state.clone();
                     tauri::async_runtime::spawn(async move {
                         let _ = toggle_flyout_internal(&handle, &st).await;
                     });
-                }),
-            });
+                });
+            }
 
             let app_handle = app.handle().clone();
             let poll_state = shared_state.clone();
             tauri::async_runtime::spawn(async move {
-                let mut last_theme = io::win_theme::read_windows_theme_tokens();
+                let mut last_theme = io::platform::read_theme_tokens();
                 let mut tick_count: u64 = 0;
 
                 loop {
@@ -196,18 +237,17 @@ pub fn run() {
                     } else {
                         let flyout = app_handle.get_webview_window(FLYOUT_WINDOW_LABEL);
                         let snap = poll_state.inner.read().await.clone();
-                        io::win_taskbar_strip::update_taskbar_strip(&snap, flyout.as_ref());
+                        io::platform::update_status_surface(&app_handle, &snap, flyout.as_ref());
                     }
 
                     if tick_count.is_multiple_of(2) {
-                        if let Some(current_theme) = io::win_theme::try_read_windows_theme_tokens()
-                        {
+                        if let Some(current_theme) = io::platform::try_read_theme_tokens() {
                             if current_theme != last_theme {
                                 last_theme = current_theme.clone();
                                 if let Some(flyout) =
                                     app_handle.get_webview_window(FLYOUT_WINDOW_LABEL)
                                 {
-                                    io::win_theme::apply_clear_glass_effect(
+                                    io::platform::apply_flyout_glass_effect(
                                         &flyout,
                                         current_theme.is_dark,
                                     );
@@ -218,7 +258,8 @@ pub fn run() {
                                     guard.clone()
                                 };
                                 let flyout = app_handle.get_webview_window(FLYOUT_WINDOW_LABEL);
-                                io::win_taskbar_strip::update_taskbar_strip(
+                                io::platform::update_status_surface(
+                                    &app_handle,
                                     &updated_snap,
                                     flyout.as_ref(),
                                 );

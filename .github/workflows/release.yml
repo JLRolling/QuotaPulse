@@ -1,4 +1,4 @@
-name: Release Windows x64
+name: Release Cross-Platform
 
 on:
   push:
@@ -34,38 +34,106 @@ jobs:
       - name: Build Windows x64 portable executable
         run: npm run tauri build -- --no-bundle
 
-      - name: Prepare release assets & checksums
+      - name: Prepare Windows release assets
         shell: pwsh
         run: |
-          Copy-Item "src-tauri\target\release\quotapulse.exe" "QuotaPulse-windows-x64-portable.exe"
-          Copy-Item "src-tauri\target\release\bundle\nsis\QuotaPulse_*_x64-setup.exe" "QuotaPulse-windows-x64-setup.exe"
-          Get-FileHash "QuotaPulse-windows-x64-setup.exe", "QuotaPulse-windows-x64-portable.exe" -Algorithm SHA256 |
-            ForEach-Object { "$($_.Hash.ToLowerInvariant())  $(Split-Path $_.Path -Leaf)" } |
-            Set-Content -Path "QuotaPulse-windows-x64.sha256" -Encoding Ascii
+          New-Item -ItemType Directory -Force -Path "release-assets" | Out-Null
+          Copy-Item "src-tauri\target\release\quotapulse.exe" "release-assets\QuotaPulse-windows-x64-portable.exe"
+          Copy-Item "src-tauri\target\release\bundle\nsis\QuotaPulse_*_x64-setup.exe" "release-assets\QuotaPulse-windows-x64-setup.exe"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-release-assets
+          path: release-assets/*
+
+  build-linux:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Linux Tauri & AppImage dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            build-essential \
+            curl \
+            wget \
+            file \
+            libxdo-dev \
+            libssl-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            desktop-file-utils \
+            libfuse2
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Build Linux x86_64 bundles (.deb & .AppImage)
+        env:
+          NO_STRIP: "true"
+        run: npm run tauri build -- --bundles deb,appimage
+
+      - name: Prepare Linux release assets
+        run: |
+          mkdir -p release-assets
+          cp src-tauri/target/release/bundle/deb/*.deb release-assets/QuotaPulse-linux-amd64.deb
+          cp src-tauri/target/release/bundle/appimage/*.AppImage release-assets/QuotaPulse-linux-x86_64.AppImage
+          chmod +x release-assets/QuotaPulse-linux-x86_64.AppImage
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-release-assets
+          path: release-assets/*
+
+  publish-release:
+    needs: [build-windows, build-linux]
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate combined SHA-256 checksums
+        run: |
+          cd release-assets
+          sha256sum QuotaPulse-* > QuotaPulse-checksums.sha256
 
       - name: Sign release assets with minisign (optional)
         if: ${{ env.MINISIGN_KEY != '' }}
         env:
           MINISIGN_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
           MINISIGN_PASS: ${{ secrets.MINISIGN_PASSWORD }}
-        shell: pwsh
         run: |
-          if (Get-Command minisign -ErrorAction SilentlyContinue) {
-            $keyFile = [System.IO.Path]::GetTempFileName()
-            Set-Content -Path $keyFile -Value $env:MINISIGN_KEY -Encoding Ascii
-            foreach ($asset in @("QuotaPulse-windows-x64-setup.exe", "QuotaPulse-windows-x64-portable.exe")) {
-              $env:MINISIGN_PASS | minisign -S -s $keyFile -m $asset
-            }
-            Remove-Item $keyFile -Force
-          }
+          if command -v minisign >/dev/null 2>&1; then
+            KEY_FILE=$(mktemp)
+            printf '%s\n' "$MINISIGN_KEY" > "$KEY_FILE"
+            for asset in release-assets/QuotaPulse-*; do
+              case "$asset" in
+                *.sha256|*.minisig) continue ;;
+              esac
+              printf '%s\n' "$MINISIGN_PASS" | minisign -S -s "$KEY_FILE" -m "$asset"
+            done
+            rm -f "$KEY_FILE"
+          fi
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           prerelease: ${{ contains(github.ref_name, '-') }}
-          files: |
-            QuotaPulse-windows-x64-setup.exe
-            QuotaPulse-windows-x64-portable.exe
-            QuotaPulse-windows-x64.sha256
-            *.minisig
+          files: release-assets/*
           generate_release_notes: true

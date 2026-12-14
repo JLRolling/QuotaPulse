@@ -1,4 +1,5 @@
 use std::fs;
+#[cfg(any(windows, target_os = "linux"))]
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -7,17 +8,21 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 use crate::config::settings::app_data_dir;
-use crate::domain::updater::{
-    is_trusted_release_url, parse_github_release, paths_match_windows_dir, verify_sha256_hex,
-    verify_sha256_reader, InstallKind,
-};
-use crate::io::win_single_instance::release_singleton_mutex;
+#[cfg(windows)]
+use crate::domain::updater::paths_match_windows_dir;
+#[cfg(any(windows, target_os = "linux"))]
+use crate::domain::updater::{is_trusted_release_url, verify_sha256_hex, verify_sha256_reader};
+use crate::domain::updater::{parse_github_release_for_target, InstallKind, UpdatePlatform};
+use crate::io::platform::release_singleton;
 use crate::models::app_state::UpdateInfo;
 
 const LATEST_RELEASE_API_URL: &str =
     "https://api.github.com/repos/JLRolling/QuotaPulse/releases/latest";
 const UPDATE_CHECK_TTL: Duration = Duration::from_secs(6 * 3600);
+#[cfg(windows)]
 const MAX_DOWNLOAD_BYTES: usize = 45 * 1024 * 1024;
+#[cfg(target_os = "linux")]
+const MAX_DOWNLOAD_BYTES: usize = 120 * 1024 * 1024;
 const OLD_BACKUP_SUFFIX: &str = ".old";
 
 struct UpdateCache {
@@ -229,9 +234,41 @@ pub fn detect_install_kind() -> InstallKind {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+pub fn detect_install_kind() -> InstallKind {
+    if std::env::var_os("APPIMAGE").is_some_and(|v| !v.is_empty()) {
+        InstallKind::Portable
+    } else {
+        InstallKind::PerMachine
+    }
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn detect_install_kind() -> InstallKind {
     InstallKind::Portable
+}
+
+fn current_update_platform() -> UpdatePlatform {
+    #[cfg(windows)]
+    {
+        if is_nsis_installed() {
+            UpdatePlatform::WindowsInstaller
+        } else {
+            UpdatePlatform::WindowsPortable
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if std::env::var_os("APPIMAGE").is_some_and(|v| !v.is_empty()) {
+            UpdatePlatform::LinuxAppImage
+        } else {
+            UpdatePlatform::LinuxDeb
+        }
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        UpdatePlatform::WindowsPortable
+    }
 }
 
 /// Returns `true` when QuotaPulse runs from an NSIS installation directory.
@@ -273,7 +310,7 @@ pub fn check_for_updates(force: bool) -> Result<Option<UpdateInfo>, String> {
         .text()
         .map_err(|e| format!("failed to read release payload: {e}"))?;
     let current = env!("CARGO_PKG_VERSION");
-    let info = parse_github_release(&body, current, is_nsis_installed());
+    let info = parse_github_release_for_target(&body, current, current_update_platform());
 
     let mut guard = UPDATE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
     *guard = Some(UpdateCache {
@@ -283,8 +320,8 @@ pub fn check_for_updates(force: bool) -> Result<Option<UpdateInfo>, String> {
     Ok(info)
 }
 
-#[cfg(windows)]
-fn download_and_verify_bytes(info: &UpdateInfo) -> Result<Vec<u8>, String> {
+#[cfg(any(windows, target_os = "linux"))]
+fn download_and_verify_bytes(info: &UpdateInfo, expected_magic: &[u8]) -> Result<Vec<u8>, String> {
     if !is_trusted_release_url(&info.download_url) {
         return Err("untrusted release download URL rejected".to_string());
     }
@@ -319,8 +356,8 @@ fn download_and_verify_bytes(info: &UpdateInfo) -> Result<Vec<u8>, String> {
     if bytes.len() > MAX_DOWNLOAD_BYTES {
         return Err("downloaded binary exceeds maximum safe size".to_string());
     }
-    if bytes.len() < 64 * 1024 || &bytes[0..2] != b"MZ" {
-        return Err("downloaded payload is not a valid Windows executable".to_string());
+    if bytes.len() < 64 * 1024 || !bytes.starts_with(expected_magic) {
+        return Err("downloaded payload is not a valid executable".to_string());
     }
     if !verify_sha256_hex(&bytes, expected_sha) {
         return Err("downloaded update failed SHA-256 integrity check".to_string());
@@ -380,7 +417,7 @@ pub fn stage_verified_update(info: &UpdateInfo) -> Result<StagedUpdate, String> 
             let _ = fs::remove_file(&setup_path);
         }
 
-        let bytes = download_and_verify_bytes(info)?;
+        let bytes = download_and_verify_bytes(info, b"MZ")?;
         let tmp_path = dir.join(format!("QuotaPulse-{}-setup.exe.tmp", info.version));
         let _ = fs::remove_file(&tmp_path);
         {
@@ -421,7 +458,7 @@ pub fn stage_verified_update(info: &UpdateInfo) -> Result<StagedUpdate, String> 
     let staged_path = exe_dir.join(format!("QuotaPulse-{}.new", info.version));
     let _ = fs::remove_file(&staged_path);
 
-    let bytes = download_and_verify_bytes(info)?;
+    let bytes = download_and_verify_bytes(info, b"MZ")?;
     let mut file = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -451,7 +488,7 @@ pub fn apply_staged_update(mut staged: StagedUpdate) -> Result<(), String> {
                 .spawn();
             drop(staged._lock_handle.take());
             launched.map_err(|e| format!("failed launching user-scope NSIS updater: {e}"))?;
-            release_singleton_mutex();
+            release_singleton();
             return Ok(());
         }
 
@@ -482,7 +519,7 @@ pub fn apply_staged_update(mut staged: StagedUpdate) -> Result<(), String> {
                 hinst.0 as isize
             ));
         }
-        release_singleton_mutex();
+        release_singleton();
         return Ok(());
     }
 
@@ -499,7 +536,7 @@ pub fn apply_staged_update(mut staged: StagedUpdate) -> Result<(), String> {
         return Err(format!("failed placing new portable executable: {err}"));
     }
 
-    release_singleton_mutex();
+    release_singleton();
     if let Err(err) = std::process::Command::new(&current_exe).spawn() {
         return Err(format!("updated executable failed to restart: {err}"));
     }
@@ -513,28 +550,129 @@ pub fn download_and_install_update(info: &UpdateInfo) -> Result<(), String> {
     apply_staged_update(staged)
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+pub fn cleanup_stale_update_artifacts() {
+    if let Some(appimage) = std::env::var_os("APPIMAGE").filter(|v| !v.is_empty()) {
+        let appimage_path = PathBuf::from(appimage);
+        let backup = PathBuf::from(format!("{}{OLD_BACKUP_SUFFIX}", appimage_path.display()));
+        if backup.is_file() {
+            let _ = fs::remove_file(backup);
+        }
+    }
+}
+
+/// Stages and SHA-256 verifies an AppImage update on Linux.
+#[cfg(target_os = "linux")]
+pub fn stage_verified_update(info: &UpdateInfo) -> Result<StagedUpdate, String> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let appimage_env = std::env::var_os("APPIMAGE").filter(|v| !v.is_empty());
+    let Some(appimage_os) = appimage_env else {
+        return Err(format!(
+            "Install the verified .deb package from {}",
+            info.release_url
+        ));
+    };
+    if info.is_installer {
+        return Err(format!(
+            "Install the verified .deb package from {}",
+            info.release_url
+        ));
+    }
+
+    let appimage_path = PathBuf::from(appimage_os);
+    let parent = appimage_path
+        .parent()
+        .ok_or_else(|| "AppImage path has no parent directory".to_string())?;
+    let staged_path = parent.join(format!("QuotaPulse-{}.AppImage.new", info.version));
+    let _ = fs::remove_file(&staged_path);
+
+    let bytes = download_and_verify_bytes(info, b"\x7fELF")?;
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&staged_path)
+        .map_err(|e| format!("failed staging AppImage update: {e}"))?;
+    file.write_all(&bytes)
+        .map_err(|e| format!("failed writing AppImage update: {e}"))?;
+    file.flush()
+        .map_err(|e| format!("failed flushing AppImage update: {e}"))?;
+    fs::set_permissions(&staged_path, fs::Permissions::from_mode(0o755))
+        .map_err(|e| format!("failed setting executable permission on AppImage: {e}"))?;
+
+    let expected_sha = info
+        .sha256
+        .as_deref()
+        .ok_or_else(|| "missing SHA-256 digest".to_string())?;
+    let mut verify_file = fs::File::open(&staged_path)
+        .map_err(|e| format!("failed reopening staged AppImage: {e}"))?;
+    if !verify_sha256_reader(&mut verify_file, expected_sha)
+        .map_err(|e| format!("failed verifying staged AppImage: {e}"))?
+    {
+        let _ = fs::remove_file(&staged_path);
+        return Err("staged AppImage failed post-write SHA-256 check".to_string());
+    }
+
+    Ok(StagedUpdate {
+        is_installer: false,
+        staged_path,
+    })
+}
+
+/// Atomically swaps the running AppImage with the verified staged AppImage and restarts.
+#[cfg(target_os = "linux")]
+pub fn apply_staged_update(staged: StagedUpdate) -> Result<(), String> {
+    let appimage_os = std::env::var_os("APPIMAGE")
+        .filter(|v| !v.is_empty())
+        .ok_or_else(|| "not running from an AppImage".to_string())?;
+    let target = PathBuf::from(appimage_os);
+    let backup = PathBuf::from(format!("{}{OLD_BACKUP_SUFFIX}", target.display()));
+    let _ = fs::remove_file(&backup);
+
+    fs::rename(&target, &backup)
+        .map_err(|e| format!("failed moving running AppImage aside: {e}"))?;
+    if let Err(err) = fs::rename(&staged.staged_path, &target) {
+        let _ = fs::rename(&backup, &target);
+        return Err(format!("failed placing new AppImage: {err}"));
+    }
+
+    release_singleton();
+    if let Err(err) = std::process::Command::new(&target).spawn() {
+        return Err(format!("updated AppImage failed to restart: {err}"));
+    }
+    Ok(())
+}
+
+/// Downloads, verifies, and applies a Linux AppImage update (or points `.deb` users to release).
+#[cfg(target_os = "linux")]
+pub fn download_and_install_update(info: &UpdateInfo) -> Result<(), String> {
+    if info.is_installer {
+        let _ = std::process::Command::new("xdg-open")
+            .arg(&info.release_url)
+            .spawn();
+        return Err(format!(
+            "Opened release page for .deb update: {}",
+            info.release_url
+        ));
+    }
+    let staged = stage_verified_update(info)?;
+    apply_staged_update(staged)
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn cleanup_stale_update_artifacts() {}
 
-#[cfg(not(windows))]
-pub fn should_auto_apply_version(_version: &str) -> bool {
-    false
-}
-
-#[cfg(not(windows))]
-pub fn record_auto_update_attempt(_version: &str) {}
-
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn stage_verified_update(_info: &UpdateInfo) -> Result<StagedUpdate, String> {
-    Err("self-update is only supported on Windows in this release".to_string())
+    Err("self-update is only supported on Windows and Linux AppImage".to_string())
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn apply_staged_update(_staged: StagedUpdate) -> Result<(), String> {
-    Err("self-update is only supported on Windows in this release".to_string())
+    Err("self-update is only supported on Windows and Linux AppImage".to_string())
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn download_and_install_update(_info: &UpdateInfo) -> Result<(), String> {
-    Err("self-update is only supported on Windows in this release".to_string())
+    Err("self-update is only supported on Windows and Linux AppImage".to_string())
 }

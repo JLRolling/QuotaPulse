@@ -16,6 +16,24 @@ pub struct DetectionRoots {
     pub roaming_app_data: PathBuf,
 }
 
+/// Target operating system for provider path and binary resolution.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TargetOs {
+    Windows,
+    Linux,
+}
+
+impl TargetOs {
+    /// Returns the compile-time target OS (`Windows` or `Linux`).
+    pub const fn current() -> Self {
+        if cfg!(target_os = "linux") {
+            Self::Linux
+        } else {
+            Self::Windows
+        }
+    }
+}
+
 /// Executable resolution mode for launching an unopened AI tool.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LaunchTarget {
@@ -23,29 +41,63 @@ pub enum LaunchTarget {
     TerminalCli(PathBuf),
 }
 
-/// Resolves the preferred launch executable for an installed provider.
+fn find_any_in_path(probe: &dyn FsProbe, names: &[&str]) -> Option<PathBuf> {
+    names.iter().find_map(|name| probe.find_in_path(name))
+}
+
+fn first_existing(probe: &dyn FsProbe, candidates: &[PathBuf]) -> Option<PathBuf> {
+    candidates.iter().find(|p| probe.exists(p)).cloned()
+}
+
+/// Resolves the preferred launch executable for an installed provider on the active OS.
 pub fn resolve_launch_target(
+    id: ProviderId,
+    probe: &dyn FsProbe,
+    roots: &DetectionRoots,
+) -> Option<LaunchTarget> {
+    resolve_launch_target_for_os(id, probe, roots, TargetOs::current())
+}
+
+/// Resolves the preferred launch executable for an installed provider on `os`.
+pub fn resolve_launch_target_for_os(
+    id: ProviderId,
+    probe: &dyn FsProbe,
+    roots: &DetectionRoots,
+    os: TargetOs,
+) -> Option<LaunchTarget> {
+    match os {
+        TargetOs::Windows => resolve_windows_launch(id, probe, roots),
+        TargetOs::Linux => resolve_linux_launch(id, probe, roots),
+    }
+}
+
+fn resolve_windows_launch(
     id: ProviderId,
     probe: &dyn FsProbe,
     roots: &DetectionRoots,
 ) -> Option<LaunchTarget> {
     match id {
         ProviderId::ClaudeCode => {
-            if let Some(cli) = probe
-                .find_in_path("claude.exe")
-                .or_else(|| probe.find_in_path("claude.cmd"))
-            {
+            if let Some(cli) = find_any_in_path(probe, &["claude.exe", "claude.cmd"]) {
                 return Some(LaunchTarget::TerminalCli(cli));
             }
-            let local_cli = roots.user_profile.join(r".local\bin\claude.exe");
-            if probe.exists(&local_cli) {
-                return Some(LaunchTarget::TerminalCli(local_cli));
+            if let Some(cli) = first_existing(
+                probe,
+                &[
+                    roots
+                        .user_profile
+                        .join(".local")
+                        .join("bin")
+                        .join("claude.exe"),
+                    roots.roaming_app_data.join("npm").join("claude.cmd"),
+                ],
+            ) {
+                return Some(LaunchTarget::TerminalCli(cli));
             }
-            let npm_cli = roots.roaming_app_data.join(r"npm\claude.cmd");
-            if probe.exists(&npm_cli) {
-                return Some(LaunchTarget::TerminalCli(npm_cli));
-            }
-            let desktop = roots.local_app_data.join(r"AnthropicClaude\claude.exe");
+            let desktop = roots
+                .local_app_data
+                .join("AnthropicClaude")
+                .join("claude.exe");
             probe
                 .exists(&desktop)
                 .then_some(LaunchTarget::GuiApp(desktop))
@@ -53,52 +105,62 @@ pub fn resolve_launch_target(
         ProviderId::Antigravity => {
             let gui = roots
                 .local_app_data
-                .join(r"Programs\Antigravity\Antigravity.exe");
+                .join("Programs")
+                .join("Antigravity")
+                .join("Antigravity.exe");
             if probe.exists(&gui) {
                 return Some(LaunchTarget::GuiApp(gui));
             }
-            probe
-                .find_in_path("agy.exe")
-                .or_else(|| probe.find_in_path("agy.cmd"))
-                .map(LaunchTarget::TerminalCli)
+            find_any_in_path(probe, &["agy.exe", "agy.cmd"]).map(LaunchTarget::TerminalCli)
         }
-        ProviderId::CodexCli => probe
-            .find_in_path("codex.exe")
-            .or_else(|| probe.find_in_path("codex.cmd"))
+        ProviderId::CodexCli => find_any_in_path(probe, &["codex.exe", "codex.cmd"])
             .or_else(|| {
-                let npm = roots.roaming_app_data.join(r"npm\codex.cmd");
+                let npm = roots.roaming_app_data.join("npm").join("codex.cmd");
                 probe.exists(&npm).then_some(npm)
             })
             .map(LaunchTarget::TerminalCli),
         ProviderId::GeminiCli => {
-            let desktop = roots.local_app_data.join(r"Google\Gemini\Gemini.exe");
+            let desktop = roots
+                .local_app_data
+                .join("Google")
+                .join("Gemini")
+                .join("Gemini.exe");
             if probe.exists(&desktop) {
                 return Some(LaunchTarget::GuiApp(desktop));
             }
-            probe
-                .find_in_path("gemini.exe")
-                .or_else(|| probe.find_in_path("gemini.cmd"))
+            find_any_in_path(probe, &["gemini.exe", "gemini.cmd"])
                 .or_else(|| {
-                    let npm = roots.roaming_app_data.join(r"npm\gemini.cmd");
+                    let npm = roots.roaming_app_data.join("npm").join("gemini.cmd");
                     probe.exists(&npm).then_some(npm)
                 })
                 .map(LaunchTarget::TerminalCli)
         }
         ProviderId::Cursor => {
-            let gui = roots.local_app_data.join(r"Programs\cursor\Cursor.exe");
+            let gui = roots
+                .local_app_data
+                .join("Programs")
+                .join("cursor")
+                .join("Cursor.exe");
             if probe.exists(&gui) {
                 return Some(LaunchTarget::GuiApp(gui));
             }
             probe.find_in_path("cursor.exe").map(LaunchTarget::GuiApp)
         }
         ProviderId::Ollama => {
-            let gui = roots.local_app_data.join(r"Programs\Ollama\ollama app.exe");
-            if probe.exists(&gui) {
+            let candidates = [
+                roots
+                    .local_app_data
+                    .join("Programs")
+                    .join("Ollama")
+                    .join("ollama app.exe"),
+                roots
+                    .local_app_data
+                    .join("Programs")
+                    .join("Ollama")
+                    .join("ollama.exe"),
+            ];
+            if let Some(gui) = first_existing(probe, &candidates) {
                 return Some(LaunchTarget::GuiApp(gui));
-            }
-            let local_exe = roots.local_app_data.join(r"Programs\Ollama\ollama.exe");
-            if probe.exists(&local_exe) {
-                return Some(LaunchTarget::GuiApp(local_exe));
             }
             probe
                 .find_in_path("ollama.exe")
@@ -107,52 +169,202 @@ pub fn resolve_launch_target(
     }
 }
 
-/// Detects all installed AI tools on the local Windows machine in canonical order.
+fn resolve_linux_launch(
+    id: ProviderId,
+    probe: &dyn FsProbe,
+    roots: &DetectionRoots,
+) -> Option<LaunchTarget> {
+    let local_bin = roots.user_profile.join(".local").join("bin");
+    let npm_bin = roots.user_profile.join(".npm-global").join("bin");
+
+    match id {
+        ProviderId::ClaudeCode => probe
+            .find_in_path("claude")
+            .or_else(|| first_existing(probe, &[local_bin.join("claude"), npm_bin.join("claude")]))
+            .map(LaunchTarget::TerminalCli),
+        ProviderId::Antigravity => {
+            if let Some(gui) = first_existing(
+                probe,
+                &[
+                    PathBuf::from("/usr/bin/antigravity"),
+                    PathBuf::from("/opt/Antigravity/antigravity"),
+                    local_bin.join("antigravity"),
+                ],
+            )
+            .or_else(|| probe.find_in_path("antigravity"))
+            {
+                return Some(LaunchTarget::GuiApp(gui));
+            }
+            probe
+                .find_in_path("agy")
+                .or_else(|| {
+                    let bin = local_bin.join("agy");
+                    probe.exists(&bin).then_some(bin)
+                })
+                .map(LaunchTarget::TerminalCli)
+        }
+        ProviderId::CodexCli => probe
+            .find_in_path("codex")
+            .or_else(|| first_existing(probe, &[local_bin.join("codex"), npm_bin.join("codex")]))
+            .map(LaunchTarget::TerminalCli),
+        ProviderId::GeminiCli => probe
+            .find_in_path("gemini")
+            .or_else(|| first_existing(probe, &[local_bin.join("gemini"), npm_bin.join("gemini")]))
+            .map(LaunchTarget::TerminalCli),
+        ProviderId::Cursor => probe
+            .find_in_path("cursor")
+            .or_else(|| {
+                first_existing(
+                    probe,
+                    &[
+                        PathBuf::from("/usr/bin/cursor"),
+                        PathBuf::from("/opt/cursor/cursor"),
+                        local_bin.join("cursor"),
+                    ],
+                )
+            })
+            .map(LaunchTarget::GuiApp),
+        ProviderId::Ollama => probe
+            .find_in_path("ollama")
+            .or_else(|| {
+                first_existing(
+                    probe,
+                    &[
+                        PathBuf::from("/usr/local/bin/ollama"),
+                        PathBuf::from("/usr/bin/ollama"),
+                        local_bin.join("ollama"),
+                    ],
+                )
+            })
+            .map(LaunchTarget::TerminalCli),
+    }
+}
+
+/// Detects all installed AI tools on the active OS in canonical order.
 pub fn detect_installed_providers(probe: &dyn FsProbe, roots: &DetectionRoots) -> Vec<ProviderId> {
+    detect_installed_providers_for_os(probe, roots, TargetOs::current())
+}
+
+/// Detects all installed AI tools on `os` in canonical order.
+pub fn detect_installed_providers_for_os(
+    probe: &dyn FsProbe,
+    roots: &DetectionRoots,
+    os: TargetOs,
+) -> Vec<ProviderId> {
     ProviderId::ALL
         .into_iter()
-        .filter(|id| is_provider_installed(*id, probe, roots))
+        .filter(|id| is_provider_installed(*id, probe, roots, os))
         .collect()
 }
 
-fn is_provider_installed(id: ProviderId, probe: &dyn FsProbe, roots: &DetectionRoots) -> bool {
+fn is_provider_installed(
+    id: ProviderId,
+    probe: &dyn FsProbe,
+    roots: &DetectionRoots,
+    os: TargetOs,
+) -> bool {
+    if os == TargetOs::Linux {
+        let local_bin = roots.user_profile.join(".local").join("bin");
+        let npm_bin = roots.user_profile.join(".npm-global").join("bin");
+        return match id {
+            ProviderId::ClaudeCode => {
+                probe.find_in_path("claude").is_some()
+                    || probe.exists(&local_bin.join("claude"))
+                    || probe.exists(&npm_bin.join("claude"))
+                    || probe.exists(&roots.user_profile.join(".claude"))
+            }
+            ProviderId::Antigravity => {
+                find_any_in_path(probe, &["agy", "antigravity"]).is_some()
+                    || probe.exists(&roots.user_profile.join(".gemini").join("antigravity"))
+                    || probe.exists(&PathBuf::from("/usr/bin/antigravity"))
+                    || probe.exists(&PathBuf::from("/opt/Antigravity/antigravity"))
+            }
+            ProviderId::CodexCli => {
+                probe.find_in_path("codex").is_some()
+                    || probe.exists(&local_bin.join("codex"))
+                    || probe.exists(&npm_bin.join("codex"))
+                    || probe.exists(&roots.user_profile.join(".codex"))
+            }
+            ProviderId::GeminiCli => {
+                probe.find_in_path("gemini").is_some()
+                    || probe.exists(&local_bin.join("gemini"))
+                    || probe.exists(&npm_bin.join("gemini"))
+                    || probe.exists(&roots.roaming_app_data.join("gemini"))
+            }
+            ProviderId::Cursor => {
+                probe.find_in_path("cursor").is_some()
+                    || probe.exists(&PathBuf::from("/usr/bin/cursor"))
+                    || probe.exists(&PathBuf::from("/opt/cursor/cursor"))
+                    || probe.exists(&roots.roaming_app_data.join("Cursor"))
+            }
+            ProviderId::Ollama => {
+                probe.find_in_path("ollama").is_some()
+                    || probe.exists(&PathBuf::from("/usr/local/bin/ollama"))
+                    || probe.exists(&PathBuf::from("/usr/bin/ollama"))
+                    || probe.exists(&roots.user_profile.join(".ollama"))
+            }
+        };
+    }
+
     match id {
         ProviderId::ClaudeCode => {
-            probe.find_in_path("claude.exe").is_some()
-                || probe.find_in_path("claude.cmd").is_some()
-                || probe.exists(&roots.user_profile.join(r".local\bin\claude.exe"))
-                || probe.exists(&roots.roaming_app_data.join(r"npm\claude.cmd"))
+            find_any_in_path(probe, &["claude.exe", "claude.cmd"]).is_some()
+                || probe.exists(
+                    &roots
+                        .user_profile
+                        .join(".local")
+                        .join("bin")
+                        .join("claude.exe"),
+                )
+                || probe.exists(&roots.roaming_app_data.join("npm").join("claude.cmd"))
                 || probe.exists(&roots.user_profile.join(".claude"))
         }
         ProviderId::Antigravity => {
-            probe.find_in_path("agy.exe").is_some()
-                || probe.find_in_path("agy.cmd").is_some()
-                || probe.exists(&roots.user_profile.join(r".gemini\antigravity"))
+            find_any_in_path(probe, &["agy.exe", "agy.cmd"]).is_some()
+                || probe.exists(&roots.user_profile.join(".gemini").join("antigravity"))
                 || probe.exists(
                     &roots
                         .local_app_data
-                        .join(r"Programs\Antigravity\Antigravity.exe"),
+                        .join("Programs")
+                        .join("Antigravity")
+                        .join("Antigravity.exe"),
                 )
         }
         ProviderId::CodexCli => {
-            probe.find_in_path("codex.exe").is_some()
-                || probe.find_in_path("codex.cmd").is_some()
+            find_any_in_path(probe, &["codex.exe", "codex.cmd"]).is_some()
                 || probe.exists(&roots.user_profile.join(".codex"))
         }
         ProviderId::GeminiCli => {
-            probe.find_in_path("gemini.exe").is_some()
-                || probe.find_in_path("gemini.cmd").is_some()
-                || probe.exists(&roots.local_app_data.join(r"Google\Gemini\Gemini.exe"))
+            find_any_in_path(probe, &["gemini.exe", "gemini.cmd"]).is_some()
+                || probe.exists(
+                    &roots
+                        .local_app_data
+                        .join("Google")
+                        .join("Gemini")
+                        .join("Gemini.exe"),
+                )
                 || probe.exists(&roots.roaming_app_data.join("gemini"))
         }
         ProviderId::Cursor => {
             probe.find_in_path("cursor.exe").is_some()
-                || probe.exists(&roots.local_app_data.join(r"Programs\cursor\Cursor.exe"))
+                || probe.exists(
+                    &roots
+                        .local_app_data
+                        .join("Programs")
+                        .join("cursor")
+                        .join("Cursor.exe"),
+                )
                 || probe.exists(&roots.roaming_app_data.join("Cursor"))
         }
         ProviderId::Ollama => {
             probe.find_in_path("ollama.exe").is_some()
-                || probe.exists(&roots.local_app_data.join(r"Programs\Ollama\ollama app.exe"))
+                || probe.exists(
+                    &roots
+                        .local_app_data
+                        .join("Programs")
+                        .join("Ollama")
+                        .join("ollama app.exe"),
+                )
                 || probe.exists(&roots.user_profile.join(".ollama"))
         }
     }
@@ -322,6 +534,53 @@ mod tests {
         assert_eq!(
             resolve_launch_target(ProviderId::Cursor, &probe, &roots),
             None
+        );
+    }
+
+    #[test]
+    fn detects_linux_providers_and_resolves_linux_launch_targets() {
+        let mut paths = HashSet::new();
+        paths.insert(PathBuf::from("/home/tester/.local/bin/claude"));
+        paths.insert(PathBuf::from("/home/tester/.gemini/antigravity"));
+        paths.insert(PathBuf::from("/home/tester/.codex"));
+        paths.insert(PathBuf::from("/home/tester/.config/Cursor"));
+        paths.insert(PathBuf::from("/home/tester/.ollama"));
+        let mut binaries = HashSet::new();
+        binaries.insert("gemini".to_string());
+        binaries.insert("ollama".to_string());
+
+        let probe = MockFs {
+            existing_paths: paths,
+            binaries,
+        };
+        let roots = DetectionRoots {
+            user_profile: PathBuf::from("/home/tester"),
+            local_app_data: PathBuf::from("/home/tester/.local/share"),
+            roaming_app_data: PathBuf::from("/home/tester/.config"),
+        };
+
+        let detected = detect_installed_providers_for_os(&probe, &roots, TargetOs::Linux);
+        assert_eq!(
+            detected,
+            vec![
+                ProviderId::ClaudeCode,
+                ProviderId::Antigravity,
+                ProviderId::CodexCli,
+                ProviderId::GeminiCli,
+                ProviderId::Cursor,
+                ProviderId::Ollama,
+            ]
+        );
+
+        assert_eq!(
+            resolve_launch_target_for_os(ProviderId::ClaudeCode, &probe, &roots, TargetOs::Linux),
+            Some(LaunchTarget::TerminalCli(PathBuf::from(
+                "/home/tester/.local/bin/claude"
+            )))
+        );
+        assert_eq!(
+            resolve_launch_target_for_os(ProviderId::Ollama, &probe, &roots, TargetOs::Linux),
+            Some(LaunchTarget::TerminalCli(PathBuf::from(r"C:\bin\ollama")))
         );
     }
 }
