@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 
 import { clampPercent, formatPercent } from "../src/dom.ts";
 import { formatWindowReset, getDictionary, resolveLocale } from "../src/i18n.ts";
+import { providerQuotaSeverity, quotaSeverity } from "../src/quotaStatus.ts";
 
 test("clampPercent bounds numbers to 0..100 and rejects NaN/nullish", () => {
     assert.equal(clampPercent(null), null);
@@ -74,4 +75,49 @@ test("formatWindowReset uses resetsAtUnix with Intl formatting and Resetting sta
         now,
     );
     assert.ok(weeklyPl.length > 0 && !weeklyPl.includes("Thu"));
+});
+
+test("quotaSeverity and providerQuotaSeverity detect 80% warning and 100% exhaustion", () => {
+    assert.equal(quotaSeverity(null), "normal");
+    assert.equal(quotaSeverity(79.9), "normal");
+    assert.equal(quotaSeverity(80), "warning");
+    assert.equal(quotaSeverity(99.4), "warning");
+    assert.equal(quotaSeverity(99.5), "exhausted");
+    assert.equal(quotaSeverity(100), "exhausted");
+
+    assert.equal(
+        providerQuotaSeverity({
+            displayMode: "quota",
+            primaryPercent: 18,
+            weeklyPercent: 86,
+            windows: [],
+        }),
+        "warning",
+    );
+    assert.equal(
+        providerQuotaSeverity({
+            displayMode: "quota",
+            primaryPercent: 18,
+            weeklyPercent: 40,
+            windows: [
+                {
+                    label: "Partner 7d",
+                    kind: "weekly",
+                    usedPercent: 100,
+                    resetsLabel: "2h",
+                    resetsAtUnix: null,
+                },
+            ],
+        }),
+        "exhausted",
+    );
+    assert.equal(
+        providerQuotaSeverity({
+            displayMode: "activity",
+            primaryPercent: 100,
+            weeklyPercent: 100,
+            windows: [],
+        }),
+        "normal",
+    );
 });

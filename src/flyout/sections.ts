@@ -7,14 +7,15 @@ import type {
     UpdateInfo,
 } from "../bindings";
 import { clampPercent, formatPercent, h, svgIcon } from "../dom";
-import { formatWindowReset, type UiDictionary, type UiLocale } from "../i18n";
+import { formatWindowReset, type UiDictionary, type UiLocale } from "../i18n.ts";
 import {
     emptyStateIconMarkup,
     gearIconMarkup,
     providerIconMarkup,
     refreshIconMarkup,
-} from "../icons";
-import { flyoutState } from "./state";
+} from "../icons.ts";
+import { providerQuotaSeverity, quotaSeverity, type QuotaSeverity } from "../quotaStatus.ts";
+import { flyoutState } from "./state.ts";
 
 export function formatAge(updatedUnixMs: number | null, t: UiDictionary): string {
     if (updatedUnixMs === null) return t.waitingForData;
@@ -24,12 +25,18 @@ export function formatAge(updatedUnixMs: number | null, t: UiDictionary): string
     return t.updatedMinutes(Math.floor(seconds / 60));
 }
 
-function statusTag(provider: ProviderSnapshot_Serialize, t: UiDictionary): HTMLElement {
+function statusTag(
+    provider: ProviderSnapshot_Serialize,
+    cardSeverity: QuotaSeverity,
+    t: UiDictionary,
+): HTMLElement {
     const stale =
         provider.displayMode === "quota" &&
         (provider.dataSource.endsWith("-stale") || provider.dataSource.endsWith("-cached"))
             ? h("span", "stale-badge", t.cachedBadge)
             : null;
+    const exhausted =
+        cardSeverity === "exhausted" ? h("span", "exhausted-badge", t.exhaustedBadge) : null;
 
     let statusNode: HTMLElement;
     switch (provider.attention) {
@@ -48,7 +55,8 @@ function statusTag(provider: ProviderSnapshot_Serialize, t: UiDictionary): HTMLE
             statusNode = h("span", "status status-muted", t.status.idle);
             break;
     }
-    return stale ? h("span", "provider-badges", stale, statusNode) : statusNode;
+    const badges = [exhausted, stale, statusNode].filter((n): n is HTMLElement => n !== null);
+    return badges.length > 1 ? h("span", "provider-badges", ...badges) : statusNode;
 }
 
 function quotaRow(
@@ -57,11 +65,17 @@ function quotaRow(
     t: UiDictionary,
 ): HTMLElement {
     const clamped = clampPercent(window.usedPercent);
+    const sev = quotaSeverity(window.usedPercent);
     const fill = h("div", "bar-fill");
     fill.style.width = `${clamped ?? 0}%`;
     const barClass = window.kind === "short" ? "bar-short" : "bar-weekly";
     const pctText = formatPercent(window.usedPercent);
     const labelText = t.windowLabel(window.label);
+    const resetText = formatWindowReset(window, locale, t);
+    const resetDisplay =
+        sev === "exhausted" && resetText !== t.resettingLabel && resetText !== t.localFallback
+            ? t.resetInPrefix(resetText)
+            : resetText;
     const track = h("div", `flat-bar ${barClass}`, fill);
     track.setAttribute("role", "progressbar");
     track.setAttribute("aria-valuemin", "0");
@@ -69,13 +83,17 @@ function quotaRow(
     track.setAttribute("aria-valuenow", clamped === null ? "0" : String(Math.round(clamped)));
     track.setAttribute("aria-label", t.progressAria(labelText, pctText));
 
+    const rowClasses = ["quota-row"];
+    if (sev === "warning") rowClasses.push("is-warning");
+    if (sev === "exhausted") rowClasses.push("is-exhausted");
+
     return h(
         "div",
-        "quota-row",
+        rowClasses.join(" "),
         h("span", "quota-label", labelText),
         h("span", "quota-percent", pctText),
         track,
-        h("span", "quota-reset", formatWindowReset(window, locale, t)),
+        h("span", "quota-reset", resetDisplay),
     );
 }
 
@@ -99,9 +117,12 @@ export function providerSection(
     onRender: () => void,
 ): HTMLElement {
     const isActivityOnly = provider.displayMode === "activity";
+    const cardSeverity = providerQuotaSeverity(provider);
     const detailText = (provider.detailLabel ?? "").trim();
     const classes = ["provider"];
     if (provider.attention === "working") classes.push("provider-working");
+    if (cardSeverity === "warning") classes.push("provider-warning");
+    if (cardSeverity === "exhausted") classes.push("provider-exhausted");
     if (isActivityOnly) {
         classes.push("provider-activity");
         if (detailText.length > 0) classes.push("has-detail");
@@ -116,7 +137,7 @@ export function providerSection(
             svgIcon(providerIconMarkup(provider.id)),
             h("span", "provider-name", provider.name),
         ),
-        statusTag(provider, t),
+        statusTag(provider, cardSeverity, t),
     );
 
     const bodyNodes: HTMLElement[] = [head];

@@ -6,6 +6,8 @@
     --qp-accent: #60cdff;
     --qp-accent-muted: rgba(96, 205, 255, 0.45);
     --qp-attention: #f0b85a;
+    --qp-warning: #f59e0b;
+    --qp-danger: #ef4444;
     --qp-track: color-mix(in srgb, var(--qp-text) 14%, transparent);
     font-family: 'Segoe UI Variable', 'Segoe UI', system-ui, sans-serif;
 }
@@ -595,7 +597,9 @@ body {
     .bar-fill,
     .refresh-button,
     .working-dot,
-    .provider-working .bar-short .bar-fill::after {
+    .provider-working .bar-short .bar-fill::after,
+    .quota-row.is-warning .bar-fill,
+    .quota-row.is-exhausted .bar-fill {
         animation: none !important;
         transition: none !important;
     }
@@ -706,7 +710,7 @@ body {
 
 .quota-row {
     display: grid;
-    grid-template-columns: 82px 38px 1fr 70px;
+    grid-template-columns: 76px 38px 1fr minmax(68px, auto);
     align-items: center;
     column-gap: 8px;
     height: 24px;
@@ -747,6 +751,72 @@ body {
 
 .flat-bar.bar-weekly {
     color: var(--qp-accent-muted);
+}
+
+.exhausted-badge {
+    font-size: 10px;
+    font-weight: 600;
+    padding: 1px 7px;
+    border-radius: 999px;
+    color: var(--qp-danger);
+    background: color-mix(in srgb, var(--qp-danger) 15%, transparent);
+    border: 1px solid color-mix(in srgb, var(--qp-danger) 48%, transparent);
+}
+
+.provider-warning::before {
+    background: var(--qp-warning);
+    opacity: 0.72;
+    transform: scaleY(0.75);
+}
+
+.provider-exhausted {
+    background: color-mix(in srgb, var(--qp-danger) 6%, transparent);
+}
+
+.provider-exhausted::before {
+    background: var(--qp-danger);
+    opacity: 0.95;
+    transform: scaleY(0.9);
+}
+
+.quota-row.is-warning .quota-percent {
+    color: var(--qp-warning);
+}
+
+.quota-row.is-warning .flat-bar {
+    color: var(--qp-warning);
+}
+
+.quota-row.is-warning .bar-fill {
+    animation: qp-warn-pulse 2s ease-in-out infinite;
+}
+
+.quota-row.is-exhausted .quota-percent {
+    color: var(--qp-danger);
+    font-weight: 600;
+}
+
+.quota-row.is-exhausted .flat-bar {
+    color: var(--qp-danger);
+}
+
+.quota-row.is-exhausted .quota-reset {
+    color: var(--qp-danger);
+    font-weight: 600;
+}
+
+.quota-row.is-exhausted .bar-fill {
+    animation: qp-danger-pulse 2.2s ease-in-out infinite;
+}
+
+@keyframes qp-warn-pulse {
+    0%, 100% { filter: brightness(1); }
+    50% { filter: brightness(1.22); }
+}
+
+@keyframes qp-danger-pulse {
+    0%, 100% { opacity: 0.72; }
+    50% { opacity: 1; }
 }
 
 .flyout-footer {

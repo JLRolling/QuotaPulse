@@ -188,6 +188,7 @@ export type ThemeTokens = {
 	accentHex: string,
 	accentMutedHex: string,
 	attentionHex: string,
+	dangerHex: string,
 	surfaceBg: string,
 	borderColor: string,
 	textPrimary: string,

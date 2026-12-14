@@ -6,6 +6,9 @@ use crate::domain::layout::{
     compute_pill_local_rect, compute_strip_local_rect, slot_heights, slot_widths, PixelRect,
     SlotKind, TaskbarEdge,
 };
+use crate::domain::quota_status::{
+    provider_quota_severity, quota_severity_for_percent, QuotaSeverity,
+};
 use crate::io::provider_logos::{
     ANTIGRAVITY_POLYS, CLAUDE_POLYS, CODEX_POLYS, CURSOR_POLYS, GEMINI_POLYS, OLLAMA_POLYS,
 };
@@ -158,8 +161,94 @@ struct StripDrawStyle {
     accent_muted_color: u32,
     track_color: u32,
     attention_color: u32,
+    warning_rgb: (u8, u8, u8),
+    warning_color: u32,
+    warning_muted_color: u32,
+    danger_rgb: (u8, u8, u8),
+    danger_color: u32,
+    danger_muted_color: u32,
     font: *const GpFont,
     fmt: *const GpStringFormat,
+}
+
+#[cfg(windows)]
+struct CachedStripText {
+    scale_bits: u32,
+    family: *mut GpFontFamily,
+    font: *mut GpFont,
+    fmt: *mut GpStringFormat,
+}
+
+#[cfg(windows)]
+std::thread_local! {
+    static STRIP_TEXT_CACHE: std::cell::RefCell<Option<CachedStripText>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(windows)]
+unsafe fn borrow_cached_text(scale: f32) -> (*const GpFont, *const GpStringFormat) {
+    let bits = scale.to_bits();
+    STRIP_TEXT_CACHE.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        let needs_init = slot.as_ref().is_none_or(|c| c.scale_bits != bits);
+        if needs_init {
+            if let Some(old) = slot.take() {
+                if !old.font.is_null() {
+                    let _ = GdipDeleteFont(old.font);
+                }
+                if !old.fmt.is_null() {
+                    let _ = GdipDeleteStringFormat(old.fmt);
+                }
+                if !old.family.is_null() {
+                    let _ = GdipDeleteFontFamily(old.family);
+                }
+            }
+            let mut family: *mut GpFontFamily = std::ptr::null_mut();
+            let fam_res = GdipCreateFontFamilyFromName(
+                w!("Segoe UI Variable Text"),
+                std::ptr::null_mut(),
+                &mut family,
+            );
+            if fam_res.0 != 0 || family.is_null() {
+                let _ =
+                    GdipCreateFontFamilyFromName(w!("Segoe UI"), std::ptr::null_mut(), &mut family);
+            }
+            let mut font: *mut GpFont = std::ptr::null_mut();
+            if !family.is_null() {
+                let _ = GdipCreateFont(family, 12.0 * scale, FontStyleBold.0, UnitPixel, &mut font);
+            }
+            let mut fmt: *mut GpStringFormat = std::ptr::null_mut();
+            if GdipStringFormatGetGenericTypographic(&mut fmt).0 == 0 && !fmt.is_null() {
+                let _ = GdipSetStringFormatAlign(fmt, StringAlignmentNear);
+                let _ = GdipSetStringFormatLineAlign(fmt, StringAlignmentCenter);
+            }
+            *slot = Some(CachedStripText {
+                scale_bits: bits,
+                family,
+                font,
+                fmt,
+            });
+        }
+        let cached = slot.as_ref().unwrap();
+        (cached.font.cast_const(), cached.fmt.cast_const())
+    })
+}
+
+#[cfg(windows)]
+unsafe fn release_cached_text() {
+    STRIP_TEXT_CACHE.with(|cell| {
+        if let Some(old) = cell.borrow_mut().take() {
+            if !old.font.is_null() {
+                let _ = GdipDeleteFont(old.font);
+            }
+            if !old.fmt.is_null() {
+                let _ = GdipDeleteStringFormat(old.fmt);
+            }
+            if !old.family.is_null() {
+                let _ = GdipDeleteFontFamily(old.family);
+            }
+        }
+    });
 }
 
 #[cfg(windows)]
@@ -231,7 +320,39 @@ unsafe fn draw_slot(
     let pad_x = if slot_w < 60.0 * s { 4.0 * s } else { 8.0 * s };
     let top_y = slot_y + ((slot_h - 24.0 * s) / 2.0).max(2.0 * s);
 
-    draw_provider_icon(g, provider.id, slot_x + pad_x, top_y, s, style.text_color);
+    let slot_sev = provider_quota_severity(provider);
+    let p5_sev = quota_severity_for_percent(provider.primary_percent);
+    let p7_sev = quota_severity_for_percent(provider.weekly_percent);
+    let wave = ((style.phase * std::f32::consts::TAU).sin() * 0.5 + 0.5).clamp(0.0, 1.0);
+
+    let icon_color = if slot_sev == QuotaSeverity::Exhausted {
+        (style.text_color & 0x00FF_FFFF) | (195u32 << 24)
+    } else {
+        style.text_color
+    };
+    draw_provider_icon(g, provider.id, slot_x + pad_x, top_y, s, icon_color);
+
+    if slot_sev == QuotaSeverity::Exhausted {
+        // Calm breathing coral-red halo around the icon to signal an exhausted quota until reset.
+        let alpha = (65.0 + 125.0 * wave) as u8;
+        let (dr, dg, db) = style.danger_rgb;
+        let ring_col = argb(alpha, dr, dg, db);
+        let mut ring_pen: *mut GpPen = std::ptr::null_mut();
+        if GdipCreatePen1(ring_col, 1.25 * s, UnitPixel, &mut ring_pen).0 == 0
+            && !ring_pen.is_null()
+        {
+            let pad = 2.0 * s;
+            let _ = GdipDrawEllipse(
+                g,
+                ring_pen,
+                slot_x + pad_x - pad,
+                top_y - pad,
+                14.0 * s + pad * 2.0,
+                14.0 * s + pad * 2.0,
+            );
+            let _ = GdipDeletePen(ring_pen);
+        }
+    }
 
     match provider.attention {
         AgentAttentionState::NeedsInput => {
@@ -252,7 +373,6 @@ unsafe fn draw_slot(
         }
         AgentAttentionState::Working => {
             // Smooth breathing accent dot while the AI agent is actively generating.
-            let wave = ((style.phase * std::f32::consts::TAU).sin() * 0.5 + 0.5).clamp(0.0, 1.0);
             let alpha = (95.0 + 160.0 * wave) as u8;
             let (ar, ag, ab) = style.accent_rgb;
             let dot_col = argb(alpha, ar, ag, ab);
@@ -276,9 +396,14 @@ unsafe fn draw_slot(
         Some(v) => format!("{}%", v.clamp(0.0, 100.0).round() as i32),
         None => "--".to_string(),
     };
+    let pct_color = match slot_sev {
+        QuotaSeverity::Exhausted => style.danger_color,
+        QuotaSeverity::Warning => style.warning_color,
+        QuotaSeverity::Normal => style.text_color,
+    };
     let wide: Vec<u16> = pct_text.encode_utf16().collect();
     let mut text_brush: *mut GpSolidFill = std::ptr::null_mut();
-    if GdipCreateSolidFill(style.text_color, &mut text_brush).0 == 0 && !text_brush.is_null() {
+    if GdipCreateSolidFill(pct_color, &mut text_brush).0 == 0 && !text_brush.is_null() {
         let rect = RectF {
             X: slot_x + pad_x + 19.0 * s,
             Y: top_y - 0.5 * s,
@@ -315,10 +440,35 @@ unsafe fn draw_slot(
     if let Some(p5) = provider.primary_percent {
         let fill_w = bar_w * ((p5.clamp(0.0, 100.0) as f32) / 100.0);
         if fill_w > 0.5 {
+            let bar1_col = match p5_sev {
+                QuotaSeverity::Exhausted => {
+                    let (dr, dg, db) = style.danger_rgb;
+                    argb((175.0 + 80.0 * wave) as u8, dr, dg, db)
+                }
+                QuotaSeverity::Warning => style.warning_color,
+                QuotaSeverity::Normal => style.accent_color,
+            };
             let mut b: *mut GpSolidFill = std::ptr::null_mut();
-            if GdipCreateSolidFill(style.accent_color, &mut b).0 == 0 && !b.is_null() {
+            if GdipCreateSolidFill(bar1_col, &mut b).0 == 0 && !b.is_null() {
                 let _ = GdipFillRectangle(g, b.cast(), bar_x, bar1_y, fill_w, bar1_h);
                 let _ = GdipDeleteBrush(b.cast());
+            }
+            if p5_sev == QuotaSeverity::Warning
+                && provider.attention != AgentAttentionState::Working
+            {
+                // Soft warm pulse overlay when 5h quota approaches limit (>= 80%).
+                let (wr, wg, wb) = style.warning_rgb;
+                let glow_col = argb(
+                    (55.0 + 115.0 * wave) as u8,
+                    wr.saturating_add(30),
+                    wg.saturating_add(45),
+                    wb.saturating_add(60),
+                );
+                let mut gb: *mut GpSolidFill = std::ptr::null_mut();
+                if GdipCreateSolidFill(glow_col, &mut gb).0 == 0 && !gb.is_null() {
+                    let _ = GdipFillRectangle(g, gb.cast(), bar_x, bar1_y, fill_w, bar1_h);
+                    let _ = GdipDeleteBrush(gb.cast());
+                }
             }
         }
     }
@@ -339,8 +489,13 @@ unsafe fn draw_slot(
     if let Some(p7) = provider.weekly_percent {
         let fill_w = bar_w * ((p7.clamp(0.0, 100.0) as f32) / 100.0);
         if fill_w > 0.5 {
+            let bar2_col = match p7_sev {
+                QuotaSeverity::Exhausted => style.danger_muted_color,
+                QuotaSeverity::Warning => style.warning_muted_color,
+                QuotaSeverity::Normal => style.accent_muted_color,
+            };
             let mut b: *mut GpSolidFill = std::ptr::null_mut();
-            if GdipCreateSolidFill(style.accent_muted_color, &mut b).0 == 0 && !b.is_null() {
+            if GdipCreateSolidFill(bar2_col, &mut b).0 == 0 && !b.is_null() {
                 let _ = GdipFillRectangle(g, b.cast(), bar_x, bar2_y, fill_w, bar2_h);
                 let _ = GdipDeleteBrush(b.cast());
             }
@@ -473,14 +628,13 @@ unsafe fn render_layered_strip(hwnd: HWND, payload: &StripPayload, anim_tick: bo
         return;
     }
 
-    let any_working = payload
-        .snapshot
-        .providers
-        .iter()
-        .any(|p| p.attention == AgentAttentionState::Working);
-    if any_working && !ANIM_ACTIVE.swap(true, Ordering::AcqRel) {
+    let any_animated = payload.snapshot.providers.iter().any(|p| {
+        p.attention == AgentAttentionState::Working
+            || provider_quota_severity(p) != QuotaSeverity::Normal
+    });
+    if any_animated && !ANIM_ACTIVE.swap(true, Ordering::AcqRel) {
         let _ = SetTimer(Some(hwnd), ANIM_TIMER_ID, ANIM_FRAME_MS, None);
-    } else if !any_working && ANIM_ACTIVE.swap(false, Ordering::AcqRel) {
+    } else if !any_animated && ANIM_ACTIVE.swap(false, Ordering::AcqRel) {
         let _ = KillTimer(Some(hwnd), ANIM_TIMER_ID);
     }
 
@@ -488,7 +642,7 @@ unsafe fn render_layered_strip(hwnd: HWND, payload: &StripPayload, anim_tick: bo
     attach_to_tray(hwnd, target_parent);
 
     let taskbar_is_dark = read_taskbar_is_dark(payload.snapshot.theme.is_dark);
-    if !anim_tick && !any_working {
+    if !anim_tick && !any_animated {
         let mut last_guard = LAST_RENDER_STATE.lock().unwrap_or_else(|e| e.into_inner());
         let next_key = (
             payload.snapshot.clone(),
@@ -496,7 +650,7 @@ unsafe fn render_layered_strip(hwnd: HWND, payload: &StripPayload, anim_tick: bo
             payload.fullscreen,
             taskbar_is_dark,
         );
-        if should_skip_render(last_guard.as_ref(), &next_key, anim_tick, any_working) {
+        if should_skip_render(last_guard.as_ref(), &next_key, anim_tick, any_animated) {
             return;
         }
         *last_guard = Some(next_key);
@@ -584,33 +738,23 @@ unsafe fn render_layered_strip(hwnd: HWND, payload: &StripPayload, anim_tick: bo
             };
             let accent_col = argb(255, ar, ag, ab);
             let accent_muted_col = argb(135, ar, ag, ab);
-            let attention_col = if is_dark {
-                argb(255, 245, 158, 11)
+            let warning_rgb = if is_dark {
+                (245, 158, 11)
             } else {
-                argb(255, 217, 119, 6)
+                (217, 119, 6)
             };
+            let danger_rgb = if is_dark {
+                (239, 68, 68)
+            } else {
+                (220, 38, 38)
+            };
+            let attention_col = argb(255, warning_rgb.0, warning_rgb.1, warning_rgb.2);
+            let warning_col = attention_col;
+            let warning_muted_col = argb(190, warning_rgb.0, warning_rgb.1, warning_rgb.2);
+            let danger_col = argb(255, danger_rgb.0, danger_rgb.1, danger_rgb.2);
+            let danger_muted_col = argb(205, danger_rgb.0, danger_rgb.1, danger_rgb.2);
 
-            let mut family: *mut GpFontFamily = std::ptr::null_mut();
-            let fam_res = GdipCreateFontFamilyFromName(
-                w!("Segoe UI Variable Text"),
-                std::ptr::null_mut(),
-                &mut family,
-            );
-            if fam_res.0 != 0 || family.is_null() {
-                let _ =
-                    GdipCreateFontFamilyFromName(w!("Segoe UI"), std::ptr::null_mut(), &mut family);
-            }
-
-            let mut font: *mut GpFont = std::ptr::null_mut();
-            if !family.is_null() {
-                let _ = GdipCreateFont(family, 12.0 * s, FontStyleBold.0, UnitPixel, &mut font);
-            }
-
-            let mut fmt: *mut GpStringFormat = std::ptr::null_mut();
-            if GdipStringFormatGetGenericTypographic(&mut fmt).0 == 0 && !fmt.is_null() {
-                let _ = GdipSetStringFormatAlign(fmt, StringAlignmentNear);
-                let _ = GdipSetStringFormatLineAlign(fmt, StringAlignmentCenter);
-            }
+            let (font, fmt) = borrow_cached_text(s);
 
             let slots: Vec<SlotKind> = payload
                 .snapshot
@@ -629,6 +773,12 @@ unsafe fn render_layered_strip(hwnd: HWND, payload: &StripPayload, anim_tick: bo
                 accent_muted_color: accent_muted_col,
                 track_color: track_col,
                 attention_color: attention_col,
+                warning_rgb,
+                warning_color: warning_col,
+                warning_muted_color: warning_muted_col,
+                danger_rgb,
+                danger_color: danger_col,
+                danger_muted_color: danger_muted_col,
                 font,
                 fmt,
             };
@@ -685,15 +835,6 @@ unsafe fn render_layered_strip(hwnd: HWND, payload: &StripPayload, anim_tick: bo
                 }
             }
 
-            if !fmt.is_null() {
-                let _ = GdipDeleteStringFormat(fmt);
-            }
-            if !font.is_null() {
-                let _ = GdipDeleteFont(font);
-            }
-            if !family.is_null() {
-                let _ = GdipDeleteFontFamily(family);
-            }
             let _ = GdipDeleteGraphics(g);
         }
         let _ = GdipDisposeImage(gp_bmp.cast::<GpImage>());
@@ -874,6 +1015,7 @@ pub fn start_taskbar_strip(callbacks: StripCallbacks) {
             DispatchMessageW(&msg);
         }
 
+        release_cached_text();
         let _ = UnregisterClassW(PCWSTR(class_name.as_ptr()), Some(hinstance.into()));
         GdiplusShutdown(gdip_token);
     });

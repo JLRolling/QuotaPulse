@@ -19,6 +19,10 @@ pub const OLLAMA_WORKING_TTL_SECS: i64 = 20;
 /// Time-to-live in seconds before a stale `NeedsInput` hook signal expires.
 pub const NEEDS_INPUT_TTL_SECS: i64 = 600;
 
+/// Quota percentage thresholds triggering visual warning and exhausted states.
+pub const QUOTA_WARNING_THRESHOLD_PCT: f64 = 80.0;
+pub const QUOTA_EXHAUSTED_THRESHOLD_PCT: f64 = 99.5;
+
 /// Windows taskbar window class name.
 pub const SHELL_TRAY_WND_CLASS: &str = "Shell_TrayWnd";
 

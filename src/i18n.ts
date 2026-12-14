@@ -24,6 +24,9 @@ export interface UiDictionary {
     refreshNowAria: string;
     localFallback: string;
     cachedBadge: string;
+    exhaustedBadge: string;
+    warningBadge: string;
+    resetInPrefix: (label: string) => string;
     activityOnlyHint: string;
     focusActionHint: (name: string) => string;
     launchActionHint: (name: string) => string;
