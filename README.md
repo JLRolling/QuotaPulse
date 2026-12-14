@@ -47,7 +47,7 @@ Existing AI usage meters often clutter your screen with token charts, burn-rate 
 ### Run Pre-Built Binary (Windows 11 x64)
 1. Download `QuotaPulse.exe` from the [Releases](../../releases) page (or run `release/QuotaPulse.exe` locally).
 2. Double-click `QuotaPulse.exe` — the minimalist pill appears on the bottom-left of your Windows 11 taskbar.
-3. Click the pill to open the flyout and toggle **Start with Windows** or optional **Claude Code hooks** in Settings (gear icon).
+3. Click the pill to open the flyout and toggle **Start with Windows** or **AI agent status & input alerts** in Settings (gear icon).
 4. Right-click the QuotaPulse icon in the system tray to show/hide or **Quit**.
 
 ### Build from Source

@@ -368,13 +368,15 @@ fn remove_hook_entry(hooks_obj: &mut serde_json::Map<String, serde_json::Value>,
 
 /// Safely merges or removes QuotaPulse hooks in `~/.claude/settings.json` with one-time `.bak` preservation.
 pub fn configure_claude_hooks(enabled: bool) -> Result<(), String> {
-    let claude_dir = env::var_os("CLAUDE_CONFIG_DIR")
+    let Some(claude_dir) = env::var_os("CLAUDE_CONFIG_DIR")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .or_else(|| dirs::home_dir().map(|h| h.join(".claude")))
-        .ok_or_else(|| "cannot resolve Claude config directory".to_string())?;
+    else {
+        return Ok(());
+    };
     if !claude_dir.exists() {
-        return Err("Claude Code directory ~/.claude not found".to_string());
+        return Ok(());
     }
 
     let settings_path = claude_dir.join("settings.json");

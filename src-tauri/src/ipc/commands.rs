@@ -18,7 +18,7 @@ use crate::io::win_taskbar::{
 use crate::io::win_taskbar_strip::update_taskbar_strip;
 use crate::io::win_theme::try_read_windows_theme_tokens;
 use crate::models::app_state::{AppSnapshot, SharedState};
-use crate::models::provider::ProviderId;
+use crate::models::provider::{AgentAttentionState, ProviderId};
 use crate::models::theme::ThemeTokens;
 
 const FLYOUT_TOGGLE_DEBOUNCE_MS: i64 = 250;
@@ -27,7 +27,8 @@ const FLYOUT_TOGGLE_DEBOUNCE_MS: i64 = 250;
 pub async fn refresh_snapshot_internal(app: &AppHandle, state: &SharedState) -> AppSnapshot {
     let _refresh_guard = state.refresh_lock.lock().await;
 
-    let (providers_data, theme_opt, locale) = tokio::task::spawn_blocking(|| {
+    let hooks_enabled = state.inner.read().await.settings.claude_hooks_enabled;
+    let (mut providers_data, theme_opt, locale) = tokio::task::spawn_blocking(|| {
         let roots = env_detection_roots();
         let detected = detect_installed_providers(&WindowsFsProbe, &roots);
         let running_procs = snapshot_running_processes();
@@ -39,6 +40,14 @@ pub async fn refresh_snapshot_internal(app: &AppHandle, state: &SharedState) -> 
     })
     .await
     .unwrap_or_else(|_| (Vec::new(), None, detect_windows_ui_locale()));
+
+    if !hooks_enabled {
+        for provider in &mut providers_data {
+            if provider.attention == AgentAttentionState::NeedsInput {
+                provider.attention = AgentAttentionState::Idle;
+            }
+        }
+    }
 
     let now_ms = Utc::now().timestamp_millis() as f64;
     let snapshot = {
@@ -165,13 +174,11 @@ pub async fn set_autostart(
     if let Some(path) = app_data_dir().map(|d| d.join("settings.json")) {
         save_settings_to(&path, &updated_settings)?;
     }
-    let snapshot = {
+    {
         let mut guard = state.inner.write().await;
         guard.settings = updated_settings;
-        guard.clone()
-    };
-    let _ = snapshot.emit(&app);
-    Ok(snapshot)
+    }
+    Ok(refresh_snapshot_internal(&app, &state).await)
 }
 
 #[tauri::command]
@@ -189,11 +196,9 @@ pub async fn set_claude_hooks(
     if let Some(path) = app_data_dir().map(|d| d.join("settings.json")) {
         save_settings_to(&path, &updated_settings)?;
     }
-    let snapshot = {
+    {
         let mut guard = state.inner.write().await;
         guard.settings = updated_settings;
-        guard.clone()
-    };
-    let _ = snapshot.emit(&app);
-    Ok(snapshot)
+    }
+    Ok(refresh_snapshot_internal(&app, &state).await)
 }
