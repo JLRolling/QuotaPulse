@@ -3,6 +3,9 @@ use std::sync::{Arc, Mutex};
 
 use crate::config::constants::{TASKBAR_STRIP_CLASS, WM_APP_ACTIVATE_FLYOUT};
 use crate::domain::layout::{compute_pill_local_rect, PixelRect};
+use crate::io::provider_logos::{
+    ANTIGRAVITY_POLYS, CLAUDE_POLYS, CODEX_POLYS, CURSOR_POLYS, GEMINI_POLYS,
+};
 use crate::io::win_taskbar::{is_fullscreen_active, query_taskbar_info};
 use crate::models::app_state::AppSnapshot;
 use crate::models::provider::{AgentAttentionState, ProviderId, ProviderSnapshot};
@@ -21,15 +24,17 @@ use windows::Win32::Graphics::Gdi::{
 };
 #[cfg(windows)]
 use windows::Win32::Graphics::GdiPlus::{
-    FontStyleBold, GdipCreateBitmapFromScan0, GdipCreateFont, GdipCreateFontFamilyFromName,
-    GdipCreatePen1, GdipCreateSolidFill, GdipDeleteBrush, GdipDeleteFont, GdipDeleteFontFamily,
-    GdipDeleteGraphics, GdipDeletePen, GdipDeleteStringFormat, GdipDisposeImage, GdipDrawLine,
-    GdipDrawString, GdipFillEllipse, GdipFillRectangle, GdipGetImageGraphicsContext,
+    FillModeAlternate, FontStyleBold, GdipAddPathPolygon, GdipCreateBitmapFromScan0,
+    GdipCreateFont, GdipCreateFontFamilyFromName, GdipCreatePath, GdipCreatePen1,
+    GdipCreateSolidFill, GdipDeleteBrush, GdipDeleteFont, GdipDeleteFontFamily, GdipDeleteGraphics,
+    GdipDeletePath, GdipDeletePen, GdipDeleteStringFormat, GdipDisposeImage, GdipDrawLine,
+    GdipDrawString, GdipFillEllipse, GdipFillPath, GdipFillRectangle, GdipGetImageGraphicsContext,
     GdipGraphicsClear, GdipSetSmoothingMode, GdipSetStringFormatAlign,
     GdipSetStringFormatLineAlign, GdipSetTextRenderingHint, GdipStringFormatGetGenericTypographic,
     GdiplusShutdown, GdiplusStartup, GdiplusStartupInput, GpBitmap, GpFont, GpFontFamily,
-    GpGraphics, GpImage, GpPen, GpSolidFill, GpStringFormat, RectF, SmoothingModeAntiAlias,
-    StringAlignmentCenter, StringAlignmentNear, TextRenderingHintAntiAlias, UnitPixel,
+    GpGraphics, GpImage, GpPath, GpPen, GpSolidFill, GpStringFormat, PointF, RectF,
+    SmoothingModeAntiAlias, StringAlignmentCenter, StringAlignmentNear, TextRenderingHintAntiAlias,
+    UnitPixel,
 };
 #[cfg(windows)]
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -102,57 +107,39 @@ unsafe fn draw_provider_icon(
     s: f32,
     color: u32,
 ) {
-    let mut pen: *mut GpPen = std::ptr::null_mut();
-    let stroke = (1.35 * s).max(1.2);
-    if GdipCreatePen1(color, stroke, UnitPixel, &mut pen).0 != 0 || pen.is_null() {
+    let polys = match id {
+        ProviderId::ClaudeCode => CLAUDE_POLYS,
+        ProviderId::Antigravity => ANTIGRAVITY_POLYS,
+        ProviderId::CodexCli => CODEX_POLYS,
+        ProviderId::GeminiCli => GEMINI_POLYS,
+        ProviderId::Cursor => CURSOR_POLYS,
+    };
+
+    let mut path: *mut GpPath = std::ptr::null_mut();
+    if GdipCreatePath(FillModeAlternate, &mut path).0 != 0 || path.is_null() {
         return;
     }
-    let cx = x + 7.0 * s;
-    let cy = y + 7.0 * s;
 
-    match id {
-        ProviderId::ClaudeCode => {
-            for i in 0..8 {
-                let angle = (i as f32) * std::f32::consts::FRAC_PI_4;
-                let inner = if i % 2 == 0 { 1.6 * s } else { 2.2 * s };
-                let outer = if i % 2 == 0 { 6.2 * s } else { 5.1 * s };
-                let x1 = cx + angle.sin() * inner;
-                let y1 = cy - angle.cos() * inner;
-                let x2 = cx + angle.sin() * outer;
-                let y2 = cy - angle.cos() * outer;
-                let _ = GdipDrawLine(g, pen, x1, y1, x2, y2);
-            }
-        }
-        ProviderId::Antigravity => {
-            let _ = GdipDrawLine(g, pen, cx, y + 1.8 * s, x + 2.0 * s, y + 12.2 * s);
-            let _ = GdipDrawLine(g, pen, cx, y + 1.8 * s, x + 12.0 * s, y + 12.2 * s);
-            let _ = GdipDrawLine(g, pen, x + 4.0 * s, y + 9.4 * s, x + 10.0 * s, y + 9.4 * s);
-        }
-        ProviderId::CodexCli => {
-            let _ = GdipDrawLine(g, pen, x + 2.5 * s, y + 3.5 * s, x + 6.5 * s, cy);
-            let _ = GdipDrawLine(g, pen, x + 6.5 * s, cy, x + 2.5 * s, y + 10.5 * s);
-            let _ = GdipDrawLine(
-                g,
-                pen,
-                x + 7.5 * s,
-                y + 11.0 * s,
-                x + 12.0 * s,
-                y + 11.0 * s,
-            );
-        }
-        ProviderId::GeminiCli => {
-            let _ = GdipDrawLine(g, pen, cx, y + 1.5 * s, cx, y + 12.5 * s);
-            let _ = GdipDrawLine(g, pen, x + 1.5 * s, cy, x + 12.5 * s, cy);
-        }
-        ProviderId::Cursor => {
-            let _ = GdipDrawLine(g, pen, x + 2.5 * s, y + 2.0 * s, x + 12.0 * s, y + 6.5 * s);
-            let _ = GdipDrawLine(g, pen, x + 2.5 * s, y + 2.0 * s, x + 6.5 * s, y + 12.0 * s);
-            let _ = GdipDrawLine(g, pen, x + 12.0 * s, y + 6.5 * s, x + 8.0 * s, y + 8.0 * s);
-            let _ = GdipDrawLine(g, pen, x + 8.0 * s, y + 8.0 * s, x + 6.5 * s, y + 12.0 * s);
+    let icon_size = 14.0 * s;
+    for poly in polys {
+        let pts: Vec<PointF> = poly
+            .iter()
+            .map(|(nx, ny)| PointF {
+                X: x + nx * icon_size,
+                Y: y + ny * icon_size,
+            })
+            .collect();
+        if pts.len() >= 3 {
+            let _ = GdipAddPathPolygon(path, pts.as_ptr(), pts.len() as i32);
         }
     }
 
-    let _ = GdipDeletePen(pen);
+    let mut brush: *mut GpSolidFill = std::ptr::null_mut();
+    if GdipCreateSolidFill(color, &mut brush).0 == 0 && !brush.is_null() {
+        let _ = GdipFillPath(g, brush.cast(), path);
+        let _ = GdipDeleteBrush(brush.cast());
+    }
+    let _ = GdipDeletePath(path);
 }
 
 #[cfg(windows)]
