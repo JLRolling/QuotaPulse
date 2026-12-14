@@ -72,8 +72,11 @@ pub fn position_flyout_window(
     provider_count: usize,
     total_windows_count: usize,
     settings_open: bool,
+    activate: bool,
 ) {
-    use windows::Win32::UI::WindowsAndMessaging::{SetWindowPos, HWND_TOPMOST, SWP_SHOWWINDOW};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE, SWP_SHOWWINDOW,
+    };
 
     let Some((_, taskbar_rect, scale)) = query_taskbar_info() else {
         return;
@@ -84,6 +87,11 @@ pub fn position_flyout_window(
         flyout.y -= extra;
         flyout.height += extra;
     }
+    let flags = if activate {
+        SWP_SHOWWINDOW
+    } else {
+        SWP_NOACTIVATE | SWP_SHOWWINDOW
+    };
     if let Ok(hwnd) = window.hwnd() {
         unsafe {
             let _ = SetWindowPos(
@@ -93,7 +101,7 @@ pub fn position_flyout_window(
                 flyout.y,
                 flyout.width,
                 flyout.height,
-                SWP_SHOWWINDOW,
+                flags,
             );
         }
     }
@@ -105,6 +113,7 @@ pub fn position_flyout_window(
     _provider_count: usize,
     _total_windows_count: usize,
     _settings_open: bool,
+    _activate: bool,
 ) {
 }
 

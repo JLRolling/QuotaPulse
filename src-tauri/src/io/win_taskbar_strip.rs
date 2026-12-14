@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::Mutex;
 
 use crate::domain::layout::{compute_pill_local_rect, PixelRect};
@@ -11,7 +11,7 @@ use std::ffi::c_void;
 #[cfg(windows)]
 use windows::core::{w, PCWSTR};
 #[cfg(windows)]
-use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, SIZE, WPARAM};
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 #[cfg(windows)]
 use windows::Win32::Graphics::Gdi::{
     CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC, SelectObject,
@@ -33,13 +33,18 @@ use windows::Win32::Graphics::GdiPlus::{
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 #[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, LoadCursorW, PostMessageW,
-    RegisterClassExW, SetParent, ShowWindow, TranslateMessage, UpdateLayeredWindow, IDC_HAND, MSG,
-    SW_HIDE, SW_SHOWNOACTIVATE, ULW_ALPHA, WM_APP, WM_LBUTTONUP, WNDCLASSEXW, WS_CHILD,
-    WS_CLIPSIBLINGS, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_VISIBLE,
+    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetCursorPos, GetMessageW, GetParent,
+    GetWindowRect, KillTimer, LoadCursorW, PostMessageW, RegisterClassExW, SetParent, SetTimer,
+    SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage, UpdateLayeredWindow, GWL_STYLE,
+    HWND_TOP, IDC_HAND, MSG, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE, ULW_ALPHA, WM_APP, WM_LBUTTONUP,
+    WM_MOUSEMOVE, WM_TIMER, WNDCLASSEXW, WS_CHILD, WS_CLIPSIBLINGS, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE,
 };
 
 const WM_APP_RENDER: u32 = WM_APP + 1;
+const HOVER_TIMER_ID: usize = 1;
+const HOVER_CHECK_MS: u32 = 100;
 const PIXEL_FORMAT_32BPP_PARGB: i32 = 0x000E_200A;
 
 struct StripPayload {
@@ -50,9 +55,19 @@ struct StripPayload {
     fullscreen: bool,
 }
 
+/// Callbacks wired from Tauri for BatteryHub-style hover reveal and click toggle.
+pub struct StripCallbacks {
+    pub flyout_hwnd_raw: isize,
+    pub on_hover_enter: Box<dyn Fn() + Send + Sync>,
+    pub on_hover_leave: Box<dyn Fn() + Send + Sync>,
+    pub on_click: Box<dyn Fn() + Send + Sync>,
+}
+
 static STRIP_HWND: AtomicIsize = AtomicIsize::new(0);
+static FLYOUT_HWND: AtomicIsize = AtomicIsize::new(0);
+static IS_HOVERING: AtomicBool = AtomicBool::new(false);
 static LATEST_PAYLOAD: Mutex<Option<StripPayload>> = Mutex::new(None);
-static CLICK_CALLBACK: Mutex<Option<Box<dyn Fn() + Send + Sync>>> = Mutex::new(None);
+static CALLBACKS: Mutex<Option<StripCallbacks>> = Mutex::new(None);
 
 #[cfg(windows)]
 fn parse_hex_rgb(hex: &str) -> (u8, u8, u8) {
@@ -156,7 +171,7 @@ unsafe fn draw_slot(
 ) {
     let s = style.scale;
     let pad_x = 8.0 * s;
-    let top_y = ((style.height - 25.0 * s) / 2.0).max(2.0 * s);
+    let top_y = ((style.height - 24.0 * s) / 2.0).max(2.0 * s);
 
     draw_provider_icon(g, provider.id, slot_x + pad_x, top_y, s, style.text_color);
 
@@ -204,7 +219,7 @@ unsafe fn draw_slot(
     // Dual-stacked micro-bars directly beneath the icon & percentage with zero background container.
     let bar_x = slot_x + pad_x;
     let bar_w = (slot_w - pad_x * 2.0).max(12.0 * s);
-    let bar1_y = top_y + 18.0 * s;
+    let bar1_y = top_y + 17.5 * s;
     let bar1_h = (2.5 * s).max(2.0);
     let bar2_y = bar1_y + bar1_h + (1.5 * s).max(1.0);
     let bar2_h = (1.5 * s).max(1.0);
@@ -240,6 +255,27 @@ unsafe fn draw_slot(
 }
 
 #[cfg(windows)]
+unsafe fn attach_to_tray(hwnd: HWND, tray_hwnd: HWND) {
+    if tray_hwnd.0.is_null() {
+        return;
+    }
+    if GetParent(hwnd).ok() != Some(tray_hwnd) {
+        let child_style = (WS_CHILD.0 | WS_VISIBLE.0 | WS_CLIPSIBLINGS.0) as isize;
+        let _ = SetWindowLongPtrW(hwnd, GWL_STYLE, child_style);
+        let _ = SetParent(hwnd, Some(tray_hwnd));
+        let _ = SetWindowPos(
+            hwnd,
+            None,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+        );
+    }
+}
+
+#[cfg(windows)]
 unsafe fn render_layered_strip(hwnd: HWND, payload: &StripPayload) {
     if payload.fullscreen {
         let _ = ShowWindow(hwnd, SW_HIDE);
@@ -247,15 +283,23 @@ unsafe fn render_layered_strip(hwnd: HWND, payload: &StripPayload) {
     }
 
     let target_parent = HWND(payload.tray_hwnd_raw as *mut c_void);
-    if !target_parent.0.is_null()
-        && windows::Win32::UI::WindowsAndMessaging::GetParent(hwnd).ok() != Some(target_parent)
-    {
-        let _ = SetParent(hwnd, Some(target_parent));
-    }
+    attach_to_tray(hwnd, target_parent);
 
     let w = payload.rect.width.max(1);
     let h = payload.rect.height.max(1);
     let s = payload.scale.max(0.5) as f32;
+
+    // Position the WS_CHILD in Shell_TrayWnd client coordinates BEFORE UpdateLayeredWindow
+    // and pass None for pptdst in UpdateLayeredWindow so Win32 never shifts it off-screen.
+    let _ = SetWindowPos(
+        hwnd,
+        Some(HWND_TOP),
+        payload.rect.x,
+        payload.rect.y,
+        w,
+        h,
+        SWP_NOACTIVATE | SWP_SHOWWINDOW,
+    );
 
     let screen_dc = GetDC(None);
     let mem_dc = CreateCompatibleDC(Some(screen_dc));
@@ -268,7 +312,7 @@ unsafe fn render_layered_strip(hwnd: HWND, payload: &StripPayload) {
         bmiHeader: BITMAPINFOHEADER {
             biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
             biWidth: w,
-            biHeight: -h, // Top-down DIB matches GDI+ scan0 stride directly.
+            biHeight: -h,
             biPlanes: 1,
             biBitCount: 32,
             biCompression: BI_RGB.0,
@@ -316,12 +360,12 @@ unsafe fn render_layered_strip(hwnd: HWND, payload: &StripPayload) {
                 argb(36, 15, 23, 42)
             };
             let track_col = if is_dark {
-                argb(42, 255, 255, 255)
+                argb(46, 255, 255, 255)
             } else {
-                argb(38, 15, 23, 42)
+                argb(40, 15, 23, 42)
             };
             let accent_col = argb(255, ar, ag, ab);
-            let accent_muted_col = argb(125, ar, ag, ab);
+            let accent_muted_col = argb(135, ar, ag, ab);
             let attention_col = if is_dark {
                 argb(255, 245, 158, 11)
             } else {
@@ -418,10 +462,6 @@ unsafe fn render_layered_strip(hwnd: HWND, payload: &StripPayload) {
         let _ = GdipDisposeImage(gp_bmp.cast::<GpImage>());
     }
 
-    let pt_dst = POINT {
-        x: payload.rect.x,
-        y: payload.rect.y,
-    };
     let sz = SIZE { cx: w, cy: h };
     let pt_src = POINT { x: 0, y: 0 };
     let blend = BLENDFUNCTION {
@@ -435,7 +475,7 @@ unsafe fn render_layered_strip(hwnd: HWND, payload: &StripPayload) {
     let _ = UpdateLayeredWindow(
         hwnd,
         None,
-        Some(&pt_dst),
+        None,
         Some(&sz),
         Some(mem_dc),
         Some(&pt_src),
@@ -451,6 +491,14 @@ unsafe fn render_layered_strip(hwnd: HWND, payload: &StripPayload) {
 }
 
 #[cfg(windows)]
+fn point_in_rect(pt: POINT, r: RECT, pad_top: i32, pad_bottom: i32) -> bool {
+    pt.x >= r.left
+        && pt.x <= r.right
+        && pt.y >= (r.top - pad_top)
+        && pt.y <= (r.bottom + pad_bottom)
+}
+
+#[cfg(windows)]
 unsafe extern "system" fn strip_wnd_proc(
     hwnd: HWND,
     msg: u32,
@@ -458,10 +506,50 @@ unsafe extern "system" fn strip_wnd_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     match msg {
+        WM_MOUSEMOVE => {
+            if !IS_HOVERING.swap(true, Ordering::AcqRel) {
+                let _ = SetTimer(Some(hwnd), HOVER_TIMER_ID, HOVER_CHECK_MS, None);
+                if let Ok(guard) = CALLBACKS.lock() {
+                    if let Some(cb) = guard.as_ref() {
+                        (cb.on_hover_enter)();
+                    }
+                }
+            }
+            LRESULT(0)
+        }
+        WM_TIMER if wparam.0 == HOVER_TIMER_ID => {
+            let mut pt = POINT::default();
+            if GetCursorPos(&mut pt).is_ok() {
+                let mut strip_rect = RECT::default();
+                let in_strip = GetWindowRect(hwnd, &mut strip_rect).is_ok()
+                    && point_in_rect(pt, strip_rect, 18, 4);
+
+                let fly_raw = FLYOUT_HWND.load(Ordering::Acquire);
+                let in_flyout = if fly_raw != 0 {
+                    let fly_hwnd = HWND(fly_raw as *mut c_void);
+                    let mut fly_rect = RECT::default();
+                    GetWindowRect(fly_hwnd, &mut fly_rect).is_ok()
+                        && point_in_rect(pt, fly_rect, 4, 24)
+                } else {
+                    false
+                };
+
+                if !in_strip && !in_flyout {
+                    IS_HOVERING.store(false, Ordering::Release);
+                    let _ = KillTimer(Some(hwnd), HOVER_TIMER_ID);
+                    if let Ok(guard) = CALLBACKS.lock() {
+                        if let Some(cb) = guard.as_ref() {
+                            (cb.on_hover_leave)();
+                        }
+                    }
+                }
+            }
+            LRESULT(0)
+        }
         WM_LBUTTONUP => {
-            if let Ok(guard) = CLICK_CALLBACK.lock() {
+            if let Ok(guard) = CALLBACKS.lock() {
                 if let Some(cb) = guard.as_ref() {
-                    cb();
+                    (cb.on_click)();
                 }
             }
             LRESULT(0)
@@ -486,12 +574,13 @@ unsafe extern "system" fn strip_wnd_proc(
     }
 }
 
-/// Spawns the dedicated Win32 layered taskbar strip child thread inside `Shell_TrayWnd`.
+/// Spawns the dedicated Win32 layered taskbar strip child thread attached to `Shell_TrayWnd`.
 #[cfg(windows)]
-pub fn start_taskbar_strip(on_click: impl Fn() + Send + Sync + 'static) {
+pub fn start_taskbar_strip(callbacks: StripCallbacks) {
+    FLYOUT_HWND.store(callbacks.flyout_hwnd_raw, Ordering::Release);
     {
-        let mut guard = CLICK_CALLBACK.lock().unwrap_or_else(|e| e.into_inner());
-        *guard = Some(Box::new(on_click));
+        let mut guard = CALLBACKS.lock().unwrap_or_else(|e| e.into_inner());
+        *guard = Some(callbacks);
     }
 
     std::thread::spawn(|| unsafe {
@@ -514,20 +603,17 @@ pub fn start_taskbar_strip(on_click: impl Fn() + Send + Sync + 'static) {
         };
         RegisterClassExW(&wc);
 
-        let parent = query_taskbar_info()
-            .map(|(h, _, _)| h)
-            .unwrap_or(HWND(std::ptr::null_mut()));
-
+        // Create as WS_POPUP first, then attach to Shell_TrayWnd via SetParent (BatteryHub pattern).
         let hwnd = CreateWindowExW(
-            WS_EX_LAYERED | WS_EX_NOACTIVATE,
+            WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
             class_name,
             w!("QuotaPulse Strip"),
-            WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS,
+            WS_POPUP,
             10,
-            8,
+            0,
             160,
             32,
-            Some(parent),
+            None,
             None,
             Some(hinstance.into()),
             None,
@@ -537,6 +623,21 @@ pub fn start_taskbar_strip(on_click: impl Fn() + Send + Sync + 'static) {
         if hwnd.0.is_null() {
             return;
         }
+
+        if let Some((tray_hwnd, taskbar_rect, scale)) = query_taskbar_info() {
+            attach_to_tray(hwnd, tray_hwnd);
+            let rect = compute_pill_local_rect(taskbar_rect.height, 1, scale);
+            let _ = SetWindowPos(
+                hwnd,
+                Some(HWND_TOP),
+                rect.x,
+                rect.y,
+                rect.width,
+                rect.height,
+                SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            );
+        }
+
         STRIP_HWND.store(hwnd.0 as isize, Ordering::Release);
         let _ = PostMessageW(Some(hwnd), WM_APP_RENDER, WPARAM(0), LPARAM(0));
 
@@ -549,7 +650,7 @@ pub fn start_taskbar_strip(on_click: impl Fn() + Send + Sync + 'static) {
 }
 
 #[cfg(not(windows))]
-pub fn start_taskbar_strip(_on_click: impl Fn() + Send + Sync + 'static) {}
+pub fn start_taskbar_strip(_callbacks: StripCallbacks) {}
 
 /// Schedules a redraw/reposition of the transparent native taskbar strip.
 #[cfg(windows)]
