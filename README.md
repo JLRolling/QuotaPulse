@@ -1,104 +1,131 @@
 <p align="center">
-  <img src="docs/images/banner.jpg" alt="QuotaPulse — Minimalist Windows 11 Taskbar AI Quota Monitor" width="100%" />
+  <img src="docs/images/banner.jpg" alt="QuotaPulse — Minimalist Clear Glass Windows 11 Taskbar AI Quota Monitor" width="100%" />
 </p>
 
 <h1 align="center">
-  <img src="docs/images/logo.png" alt="QuotaPulse Logo" width="32" valign="middle" />
+  <img src="docs/images/logo.png" alt="QuotaPulse Logo" width="36" valign="middle" />
   &nbsp;QuotaPulse
 </h1>
 
 <p align="center">
-  <strong>Minimalist Clear Glass Windows 11 taskbar monitor for AI quotas and agent attention.</strong>
+  <strong>Minimalist Clear Glass Windows 11 taskbar monitor for Claude Code, Antigravity, Gemini CLI, Codex CLI &amp; Cursor quotas and agent attention.</strong>
 </p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/platform-Windows%2011-0078D4?style=flat-square" alt="Windows 11" />
+  <img src="https://img.shields.io/badge/platform-Windows%2011%20x64-0078D4?style=flat-square" alt="Windows 11 x64" />
   <img src="https://img.shields.io/badge/built%20with-Rust%20%2B%20Tauri%20v2-DEA584?style=flat-square" alt="Rust + Tauri v2" />
+  <img src="https://img.shields.io/badge/installer-NSIS%20%2B%20Portable-2563EB?style=flat-square" alt="NSIS + Portable" />
   <img src="https://img.shields.io/badge/license-MIT-22C55E?style=flat-square" alt="MIT License" />
 </p>
 
 ---
 
-## Why QuotaPulse?
-
-Existing AI usage meters often clutter your screen with token charts, burn-rate graphs, and 30-day billing dashboards. **QuotaPulse** strips everything down to three calm, glanceable signals embedded directly in the **bottom-left corner of the Windows 11 taskbar**:
-
-1. **Auto-detected AI tools only** — Automatically detects installed tools (`Claude Code`, `Antigravity`, `Codex CLI`, `Gemini CLI`, `Cursor`) and shows only what exists on your PC.
-2. **Dual `5h` + `7d` quota clarity** — The taskbar pill displays only app icons, the primary `5h` percentage, and two ultra-thin stacked micro-bars (top: `5h` rolling window, bottom: `7d` weekly limit). Click to open the Clear Glass flyout with full pool breakdowns and reset countdowns.
-3. **Agent attention (`Needs input`)** — A static indicator dot appears on an app's taskbar icon when an AI agent waits for your decision or approval. Clicking that provider in the flyout focuses its window immediately.
+**QuotaPulse** is a lightweight (~5.5 MB), local-first Windows 11 taskbar utility built with **Rust**, **Tauri v2**, and native **Win32 `GdiPlus` + DWM Clear Glass**. Instead of cluttered dashboards filled with billing tables and token graphs, QuotaPulse places only two calm metrics per installed AI coding tool directly inside your Windows taskbar: the **5-hour rolling percentage**, stacked **`5h` + `7d` weekly progress bars**, and a live **agent attention badge** (`Working` / `Needs input`).
 
 ---
 
-## Visual Preview
+## Real Screenshots
 
-| Taskbar Pill & Flyout (`5h` + `7d`) | Attention Indicator (`Needs input`) |
+| Clear Glass Flyout + Taskbar Strip (`PL` / `EN`) | Native Transparent Taskbar Strip (`5h` + `7d`) |
 | :---: | :---: |
-| ![QuotaPulse Main Preview](docs/images/preview-main.jpg) | ![QuotaPulse Attention Preview](docs/images/preview-compact.jpg) |
-
-### Design Principles
-* **Native Taskbar Integration (All 4 Edges & Alignments):** Embedded directly as a transparent `WS_CHILD` (`GdiPlus` + `UpdateLayeredWindow`) inside `Shell_TrayWnd` across **Bottom, Top, Left, and Right** taskbars. In **Auto** mode it detects centered vs. left-aligned Windows 11 icons (`TaskbarAl`) and `TrayNotifyWnd` bounds automatically, or lets you pin **Left** vs. **Near tray** in Settings.
-* **True Clear Glass & Theme Sync:** Uses Windows 11 DWM blur-behind + rounded corners, Fluent cursor-tracking hover highlights, smooth flyout transitions, and automatically inherits Windows **Light/Dark** mode, **Accent Color**, and **OS UI language** (`pl`/`en`).
-* **Intentional Empty & Active States:** Subtle breathing activity pulse while agents work, clear attention badge when waiting for input, and a built-in rescan view when no active AI tools are detected.
+| ![QuotaPulse Clear Glass Flyout and Taskbar](docs/images/preview-main.png) | ![QuotaPulse Taskbar Strip Close-Up](docs/images/preview-taskbar.png) |
 
 ---
 
-## Quick Start
+## Supported AI Coding Tools & Data Sources
 
-### Run or Install (Windows 11 x64)
-* **Interactive Installer (`QuotaPulse_*_x64-setup.exe`):** Choose per-user or all-users mode, select a custom install directory, configure Start Menu folder, and optionally create a Desktop shortcut.
-* **Portable Binary (`QuotaPulse.exe`):** Double-click `release/QuotaPulse.exe` without installation — the minimalist strip appears on your Windows 11 taskbar.
-* Click the strip to open the Clear Glass flyout, toggle **Start with Windows**, **AI agent status & input alerts**, or **Taskbar side** (`Auto` / `Left` / `Near tray`) in Settings (gear icon).
-* Right-click the QuotaPulse icon in the system tray to show/hide or **Quit**.
+| Provider | Auto-Detection | Quota Windows | Activity / Attention Detection |
+| :--- | :--- | :--- | :--- |
+| **Claude Code** | `claude.exe`, `claude.cmd`, `~/.claude`, `CLAUDE_CONFIG_DIR` | OAuth `/api/oauth/usage` + persistent cache (`5h`, `7d Weekly`) + `statusline` hook | Process/node detection, session mtime, BOM-safe hooks (`Needs input`, `Working`) |
+| **Antigravity** | `agy.exe`, `~/.gemini/antigravity`, LocalAppData | Local daemon RPC (`Gemini 5h`, `Gemini 7d`, `Partner 7d`) + CLI fallback | Live daemon activity & brain approval status (`Working`, `Needs input`) |
+| **Gemini CLI** | `gemini.exe` / `gemini.cmd` | Local activity / fallback telemetry | Process & `~/.gemini/tmp` mtime tracking |
+| **Codex CLI** | `codex.exe` / `codex.cmd`, `~/.codex` | Local activity / fallback telemetry | Process & `~/.codex` activity tracking |
+| **Cursor** | `Cursor.exe`, `%APPDATA%\Cursor` | Read-only SQLite `state.vscdb` + workspace activity | Running IDE + workspace mtime tracking |
 
-### Build from Source
-Requirements: **Rust (stable)**, **Node.js 20+**, **Windows 11 SDK / MSVC Build Tools**.
+---
+
+## Key Features
+
+* **True Clear Glass & Windows 11 Theme Sync:** Uses DWM blur-behind + rounded corners without heavy Acrylic luminosity veils, Fluent cursor spotlight hover highlights, and automatically inherits **Light/Dark** polarity (`SystemUsesLightTheme` + `UISettings`), **System Accent Color**, and **OS UI language** (`Polish` / `English`).
+* **All 4 Taskbar Edges & Alignment Modes:** Embedded natively via `SetParent` (`Shell_TrayWnd`) with zero background box, supporting **Bottom**, **Top**, **Left**, and **Right** taskbars. Automatically detects **Centered** vs **Left-aligned** Windows 11 taskbar icons (`TaskbarAl`) and `TrayNotifyWnd` bounds, or lets you pin **Auto / Left / Near tray** in Settings.
+* **Single-Instance Win32 Guard & Explorer Recovery:** Enforced via a per-session Win32 mutex; launching a second time toggles the active flyout cleanly, and the strip self-recovers after Windows Explorer restarts.
+* **Interactive NSIS Installer & Portable Binary:** Choose per-user (`%LOCALAPPDATA%`) or all-users (`Program Files`) mode, custom install directory, Start Menu folder, and Desktop shortcut—or run the standalone portable `.exe` with zero setup.
+* **100% Local-First & Read-Only:** Never collects telemetry. External databases (`Cursor`) are opened read-only; optional Claude Code hooks preserve an atomic `.quotapulse.bak` backup and clean up on disable.
+
+---
+
+## Install or Run (Windows 11 x64)
+
+### Option 1: Interactive Windows Installer (Recommended)
+1. Download `QuotaPulse-windows-x64-setup.exe` from [GitHub Releases](https://github.com/JLRolling/QuotaPulse/releases) (or run local `release/QuotaPulse_0.1.0_x64-setup.exe`).
+2. Language (`Polish` / `English`) is selected automatically from your Windows display language.
+3. Choose **Current User** or **All Users**, pick your installation directory, Start Menu folder, and optional **Desktop shortcut**.
+
+### Option 2: Portable Executable
+1. Download `QuotaPulse-windows-x64-portable.exe` (or run `release/QuotaPulse.exe`).
+2. Launch directly — no installation required.
+
+---
+
+## Build from Source
+
+Requirements: **Rust (stable)**, **Node.js 22+**, **Windows 11 SDK / MSVC Build Tools**.
 
 ```powershell
 npm install
-npm run tauri build -- --no-bundle
-```
 
-The optimized binary is generated at `src-tauri/target/release/quotapulse.exe`.
+# Build standalone portable executable
+npm run tauri build -- --no-bundle
+
+# Build NSIS interactive installer (Windows x64)
+npm run tauri build -- --bundles nsis
+```
 
 ---
 
 ## Architecture
 
-QuotaPulse follows a strict 4-layer modular architecture with type-safe Rust-to-TypeScript bindings via `tauri-specta` (`src/bindings.ts`):
+QuotaPulse follows a strict 4-layer modular design with compile-time Rust-to-TypeScript IPC bindings (`tauri-specta`):
 
 ```text
 src-tauri/src/
 ├── config/      # Constants & atomic JSON settings (%LOCALAPPDATA%\QuotaPulse)
 ├── models/      # ProviderSnapshot, QuotaWindow, ThemeTokens, AppSnapshot
-├── domain/      # Pure, OS-free logic (auto-detection, parsers, attention FSM, multi-DPI layout)
-├── io/          # Win32 Shell_TrayWnd parenting, DWM Clear Glass, UISettings, read-only provider adapters
-└── ipc/         # Tauri v2 typed commands & events
-src/             # Zero-framework TypeScript & static Clear Glass CSS (pill + flyout)
+├── domain/      # OS-free logic: detection, parsers, attention FSM, 4-edge layout math
+├── io/          # Win32 Shell_TrayWnd strip, DWM glass, singleton mutex, locale, adapters
+└── ipc/         # Tauri v2 typed commands & live snapshot/theme events
+src/             # Zero-dependency TypeScript UI + Clear Glass CSS + PL/EN i18n
 ```
 
-### Privacy & Local-First Guarantee
-* External SQLite databases (`Cursor/state.vscdb`) and session transcripts are opened strictly **read-only**.
-* Claude OAuth credentials (`~/.claude/.credentials.json`) are read locally only to query Anthropic's official usage endpoint and are never stored, logged, or transmitted to any third party.
-* `~/.claude/settings.json` is never modified unless you explicitly enable **Claude Code hooks** in Settings (a one-time `.quotapulse.bak` backup is created first, and only QuotaPulse-tagged entries are merged/removed).
+---
+
+## FAQ
+
+**How is QuotaPulse different from full AI usage dashboards?**
+Full meters render token charts, cost breakdowns, and multi-window dashboards. QuotaPulse renders only glanceable icons, `5h` percentage, stacked `5h` + `7d` micro-bars, and live `Working` / `Needs input` signals directly inside the Windows 11 taskbar.
+
+**Does the Windows installer support custom install paths and Polish/English OS detection?**
+Yes. The NSIS installer (`installMode: "both"`) automatically picks Polish or English from the OS UI language and lets you select per-user vs. system-wide install, custom target directory, Start Menu folder, and Desktop shortcut.
+
+**Is an internet connection required?**
+Local quota/activity monitoring for Antigravity, Cursor, Codex CLI, and Gemini CLI runs purely on localhost/disk. Claude Code queries Anthropic's OAuth usage endpoint (`claude-code` User-Agent) with resilient local disk caching (`%LOCALAPPDATA%\QuotaPulse\events\claude_oauth_cache.json`).
 
 ---
 
 ## Development & Verification
 
 ```powershell
-# Rust formatting, strict Clippy lints, and unit tests
 cd src-tauri
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo test
 
-# TypeScript typecheck and Vite bundle
 cd ..
 npm run build
 ```
 
 ---
 
-## License
-
-MIT License — see [LICENSE](LICENSE).
+<p align="center">
+  MIT License · Created by <a href="https://github.com/JLRolling">JLRolling</a>
+</p>
