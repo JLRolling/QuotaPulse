@@ -35,6 +35,20 @@ struct AgyCache {
 }
 
 static AGY_CACHE: Mutex<Option<AgyCache>> = Mutex::new(None);
+static AGY_RPC_CLIENT: std::sync::OnceLock<Option<reqwest::blocking::Client>> =
+    std::sync::OnceLock::new();
+
+fn shared_agy_client() -> Option<&'static reqwest::blocking::Client> {
+    AGY_RPC_CLIENT
+        .get_or_init(|| {
+            reqwest::blocking::Client::builder()
+                .no_proxy()
+                .timeout(RPC_TIMEOUT)
+                .build()
+                .ok()
+        })
+        .as_ref()
+}
 
 #[derive(Debug, Deserialize)]
 struct DaemonHubFile {
@@ -63,10 +77,7 @@ fn query_daemon_rpc_usage(roots: &DetectionRoots, now_unix_secs: i64) -> Option<
     }
     hub_files.sort_by_key(|a| std::cmp::Reverse(a.0));
 
-    let client = reqwest::blocking::Client::builder()
-        .timeout(RPC_TIMEOUT)
-        .build()
-        .ok()?;
+    let client = shared_agy_client()?;
 
     for (_, hub_path) in hub_files.into_iter().take(3) {
         let Ok(raw) = fs::read_to_string(&hub_path) else {
@@ -297,6 +308,8 @@ impl ProviderAdapter for AntigravityAdapter {
             id: ProviderId::Antigravity,
             name: ProviderId::Antigravity.display_name().to_string(),
             attention,
+            display_mode: super::display_mode_for(&parsed),
+            detail_label: None,
             primary_percent: parsed.primary_percent,
             weekly_percent: parsed.weekly_percent,
             windows: parsed.windows,

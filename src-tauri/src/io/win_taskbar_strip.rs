@@ -3,14 +3,15 @@ use std::sync::{Arc, Mutex};
 
 use crate::config::constants::{TASKBAR_STRIP_CLASS, WM_APP_ACTIVATE_FLYOUT};
 use crate::domain::layout::{
-    compute_pill_local_rect, compute_strip_local_rect, PixelRect, TaskbarEdge,
+    compute_pill_local_rect, compute_strip_local_rect, slot_heights, slot_widths, PixelRect,
+    SlotKind, TaskbarEdge,
 };
 use crate::io::provider_logos::{
-    ANTIGRAVITY_POLYS, CLAUDE_POLYS, CODEX_POLYS, CURSOR_POLYS, GEMINI_POLYS,
+    ANTIGRAVITY_POLYS, CLAUDE_POLYS, CODEX_POLYS, CURSOR_POLYS, GEMINI_POLYS, OLLAMA_POLYS,
 };
 use crate::io::win_taskbar::{is_fullscreen_active, query_taskbar_geometry, query_taskbar_info};
 use crate::models::app_state::AppSnapshot;
-use crate::models::provider::{AgentAttentionState, ProviderId, ProviderSnapshot};
+use crate::models::provider::{AgentAttentionState, DisplayMode, ProviderId, ProviderSnapshot};
 
 #[cfg(windows)]
 use std::ffi::c_void;
@@ -29,9 +30,9 @@ use windows::Win32::Graphics::GdiPlus::{
     FillModeAlternate, FontStyleBold, GdipAddPathPolygon, GdipCreateBitmapFromScan0,
     GdipCreateFont, GdipCreateFontFamilyFromName, GdipCreatePath, GdipCreatePen1,
     GdipCreateSolidFill, GdipDeleteBrush, GdipDeleteFont, GdipDeleteFontFamily, GdipDeleteGraphics,
-    GdipDeletePath, GdipDeletePen, GdipDeleteStringFormat, GdipDisposeImage, GdipDrawLine,
-    GdipDrawString, GdipFillEllipse, GdipFillPath, GdipFillRectangle, GdipGetImageGraphicsContext,
-    GdipGraphicsClear, GdipSetSmoothingMode, GdipSetStringFormatAlign,
+    GdipDeletePath, GdipDeletePen, GdipDeleteStringFormat, GdipDisposeImage, GdipDrawEllipse,
+    GdipDrawLine, GdipDrawString, GdipFillEllipse, GdipFillPath, GdipFillRectangle,
+    GdipGetImageGraphicsContext, GdipGraphicsClear, GdipSetSmoothingMode, GdipSetStringFormatAlign,
     GdipSetStringFormatLineAlign, GdipSetTextRenderingHint, GdipStringFormatGetGenericTypographic,
     GdiplusShutdown, GdiplusStartup, GdiplusStartupInput, GpBitmap, GpFont, GpFontFamily,
     GpGraphics, GpImage, GpPath, GpPen, GpSolidFill, GpStringFormat, PointF, RectF,
@@ -116,6 +117,7 @@ unsafe fn draw_provider_icon(
         ProviderId::CodexCli => CODEX_POLYS,
         ProviderId::GeminiCli => GEMINI_POLYS,
         ProviderId::Cursor => CURSOR_POLYS,
+        ProviderId::Ollama => OLLAMA_POLYS,
     };
 
     let mut path: *mut GpPath = std::ptr::null_mut();
@@ -347,6 +349,69 @@ unsafe fn draw_slot(
 }
 
 #[cfg(windows)]
+unsafe fn draw_activity_slot(
+    g: *mut GpGraphics,
+    provider: &ProviderSnapshot,
+    slot_x: f32,
+    slot_y: f32,
+    slot_w: f32,
+    slot_h: f32,
+    style: &StripDrawStyle,
+) {
+    let s = style.scale;
+    let icon_size = 14.0 * s;
+    let ix = slot_x + (slot_w - icon_size) * 0.5;
+    let iy = slot_y + (slot_h - icon_size) * 0.5;
+
+    let icon_color = match provider.attention {
+        AgentAttentionState::Idle => (style.text_color & 0x00FF_FFFF) | (145u32 << 24),
+        AgentAttentionState::Working | AgentAttentionState::NeedsInput => style.text_color,
+    };
+    draw_provider_icon(g, provider.id, ix, iy, s, icon_color);
+
+    match provider.attention {
+        AgentAttentionState::Working => {
+            let wave = ((style.phase * std::f32::consts::TAU).sin() * 0.5 + 0.5).clamp(0.0, 1.0);
+            let alpha = (85.0 + 155.0 * wave) as u8;
+            let (ar, ag, ab) = style.accent_rgb;
+            let ring_col = argb(alpha, ar, ag, ab);
+            let mut ring_pen: *mut GpPen = std::ptr::null_mut();
+            if GdipCreatePen1(ring_col, 1.4 * s, UnitPixel, &mut ring_pen).0 == 0
+                && !ring_pen.is_null()
+            {
+                let pad = 3.5 * s;
+                let _ = GdipDrawEllipse(
+                    g,
+                    ring_pen,
+                    ix - pad,
+                    iy - pad,
+                    icon_size + pad * 2.0,
+                    icon_size + pad * 2.0,
+                );
+                let _ = GdipDeletePen(ring_pen);
+            }
+        }
+        AgentAttentionState::NeedsInput => {
+            let mut dot_brush: *mut GpSolidFill = std::ptr::null_mut();
+            if GdipCreateSolidFill(style.attention_color, &mut dot_brush).0 == 0
+                && !dot_brush.is_null()
+            {
+                let _ = GdipFillEllipse(
+                    g,
+                    dot_brush.cast(),
+                    ix + icon_size - 2.0 * s,
+                    iy - 1.5 * s,
+                    5.0 * s,
+                    5.0 * s,
+                );
+                let _ = GdipDeleteBrush(dot_brush.cast());
+            }
+        }
+        AgentAttentionState::Idle => {}
+    }
+}
+
+#[cfg(windows)]
 unsafe fn attach_to_tray(hwnd: HWND, tray_hwnd: HWND) {
     if tray_hwnd.0.is_null() {
         return;
@@ -547,8 +612,12 @@ unsafe fn render_layered_strip(hwnd: HWND, payload: &StripPayload, anim_tick: bo
                 let _ = GdipSetStringFormatLineAlign(fmt, StringAlignmentCenter);
             }
 
-            let count = payload.snapshot.providers.len().max(1);
-            let slot_w = (w as f32) / (count as f32);
+            let slots: Vec<SlotKind> = payload
+                .snapshot
+                .providers
+                .iter()
+                .map(SlotKind::from_provider)
+                .collect();
 
             let draw_style = StripDrawStyle {
                 height: h as f32,
@@ -567,9 +636,10 @@ unsafe fn render_layered_strip(hwnd: HWND, payload: &StripPayload, anim_tick: bo
             if payload.snapshot.providers.is_empty() {
                 draw_empty_slot(g, w as f32, &draw_style);
             } else if payload.vertical {
-                let slot_h = (((h as f32) - 8.0 * s).max(16.0)) / (count as f32);
+                let heights = slot_heights(&slots, payload.scale);
+                let mut sy = 4.0 * s;
                 for (idx, provider) in payload.snapshot.providers.iter().enumerate() {
-                    let sy = 4.0 * s + (idx as f32) * slot_h;
+                    let sh = heights.get(idx).copied().unwrap_or(36.0 * s);
                     if idx > 0 {
                         let mut div_pen: *mut GpPen = std::ptr::null_mut();
                         if GdipCreatePen1(divider_col, 1.0, UnitPixel, &mut div_pen).0 == 0
@@ -579,11 +649,21 @@ unsafe fn render_layered_strip(hwnd: HWND, payload: &StripPayload, anim_tick: bo
                             let _ = GdipDeletePen(div_pen);
                         }
                     }
-                    draw_slot(g, provider, 0.0, sy, w as f32, slot_h, &draw_style);
+                    match provider.display_mode {
+                        DisplayMode::Quota => {
+                            draw_slot(g, provider, 0.0, sy, w as f32, sh, &draw_style)
+                        }
+                        DisplayMode::Activity => {
+                            draw_activity_slot(g, provider, 0.0, sy, w as f32, sh, &draw_style)
+                        }
+                    }
+                    sy += sh;
                 }
             } else {
+                let widths = slot_widths(&slots, payload.scale);
+                let mut sx = 6.0 * s;
                 for (idx, provider) in payload.snapshot.providers.iter().enumerate() {
-                    let sx = (idx as f32) * slot_w;
+                    let sw = widths.get(idx).copied().unwrap_or(74.0 * s);
                     if idx > 0 {
                         let mut div_pen: *mut GpPen = std::ptr::null_mut();
                         if GdipCreatePen1(divider_col, 1.0, UnitPixel, &mut div_pen).0 == 0
@@ -593,7 +673,15 @@ unsafe fn render_layered_strip(hwnd: HWND, payload: &StripPayload, anim_tick: bo
                             let _ = GdipDeletePen(div_pen);
                         }
                     }
-                    draw_slot(g, provider, sx, 0.0, slot_w, h as f32, &draw_style);
+                    match provider.display_mode {
+                        DisplayMode::Quota => {
+                            draw_slot(g, provider, sx, 0.0, sw, h as f32, &draw_style)
+                        }
+                        DisplayMode::Activity => {
+                            draw_activity_slot(g, provider, sx, 0.0, sw, h as f32, &draw_style)
+                        }
+                    }
+                    sx += sw;
                 }
             }
 
@@ -807,11 +895,12 @@ pub fn update_taskbar_strip(snapshot: &AppSnapshot, flyout_window: Option<&tauri
     let Some((tray_hwnd, geom)) = query_taskbar_geometry() else {
         return;
     };
-    let rect = compute_strip_local_rect(
-        &geom,
-        snapshot.providers.len(),
-        snapshot.settings.taskbar_placement,
-    );
+    let slots: Vec<SlotKind> = snapshot
+        .providers
+        .iter()
+        .map(SlotKind::from_provider)
+        .collect();
+    let rect = compute_strip_local_rect(&geom, &slots, snapshot.settings.taskbar_placement);
     let vertical = matches!(geom.edge, TaskbarEdge::Left | TaskbarEdge::Right);
 
     {

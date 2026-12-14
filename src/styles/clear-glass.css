@@ -612,6 +612,28 @@ body {
     margin-bottom: 7px;
 }
 
+.provider-activity {
+    padding: 9px 16px;
+}
+
+.provider-activity .provider-head {
+    margin-bottom: 0;
+}
+
+.provider-activity.has-detail .provider-head {
+    margin-bottom: 4px;
+}
+
+.provider-detail {
+    padding-left: 24px;
+    font-size: 11.5px;
+    line-height: 16px;
+    color: var(--qp-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
 .provider-title {
     display: flex;
     align-items: center;

@@ -26,6 +26,21 @@ struct UpdateCache {
 }
 
 static UPDATE_CACHE: Mutex<Option<UpdateCache>> = Mutex::new(None);
+static UPDATER_HTTP_CLIENT: std::sync::OnceLock<Option<reqwest::blocking::Client>> =
+    std::sync::OnceLock::new();
+
+fn shared_updater_client() -> Result<&'static reqwest::blocking::Client, String> {
+    UPDATER_HTTP_CLIENT
+        .get_or_init(|| {
+            reqwest::blocking::Client::builder()
+                .connect_timeout(Duration::from_secs(8))
+                .timeout(Duration::from_secs(60))
+                .build()
+                .ok()
+        })
+        .as_ref()
+        .ok_or_else(|| "http client init failed".to_string())
+}
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct AutoUpdateAttemptState {
@@ -235,11 +250,7 @@ pub fn check_for_updates(force: bool) -> Result<Option<UpdateInfo>, String> {
         }
     }
 
-    let client = reqwest::blocking::Client::builder()
-        .connect_timeout(Duration::from_secs(5))
-        .timeout(Duration::from_secs(8))
-        .build()
-        .map_err(|e| format!("http client init failed: {e}"))?;
+    let client = shared_updater_client()?;
 
     let resp = client
         .get(LATEST_RELEASE_API_URL)
@@ -282,11 +293,7 @@ fn download_and_verify_bytes(info: &UpdateInfo) -> Result<Vec<u8>, String> {
         .as_deref()
         .ok_or_else(|| "missing SHA-256 digest in release metadata".to_string())?;
 
-    let client = reqwest::blocking::Client::builder()
-        .connect_timeout(Duration::from_secs(8))
-        .timeout(Duration::from_secs(60))
-        .build()
-        .map_err(|e| format!("download client init failed: {e}"))?;
+    let client = shared_updater_client()?;
 
     let resp = client
         .get(&info.download_url)

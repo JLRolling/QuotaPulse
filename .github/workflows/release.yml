@@ -34,11 +34,30 @@ jobs:
       - name: Build Windows x64 portable executable
         run: npm run tauri build -- --no-bundle
 
-      - name: Prepare release assets
+      - name: Prepare release assets & checksums
         shell: pwsh
         run: |
           Copy-Item "src-tauri\target\release\quotapulse.exe" "QuotaPulse-windows-x64-portable.exe"
           Copy-Item "src-tauri\target\release\bundle\nsis\QuotaPulse_*_x64-setup.exe" "QuotaPulse-windows-x64-setup.exe"
+          Get-FileHash "QuotaPulse-windows-x64-setup.exe", "QuotaPulse-windows-x64-portable.exe" -Algorithm SHA256 |
+            ForEach-Object { "$($_.Hash.ToLowerInvariant())  $(Split-Path $_.Path -Leaf)" } |
+            Set-Content -Path "QuotaPulse-windows-x64.sha256" -Encoding Ascii
+
+      - name: Sign release assets with minisign (optional)
+        if: ${{ env.MINISIGN_KEY != '' }}
+        env:
+          MINISIGN_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+          MINISIGN_PASS: ${{ secrets.MINISIGN_PASSWORD }}
+        shell: pwsh
+        run: |
+          if (Get-Command minisign -ErrorAction SilentlyContinue) {
+            $keyFile = [System.IO.Path]::GetTempFileName()
+            Set-Content -Path $keyFile -Value $env:MINISIGN_KEY -Encoding Ascii
+            foreach ($asset in @("QuotaPulse-windows-x64-setup.exe", "QuotaPulse-windows-x64-portable.exe")) {
+              $env:MINISIGN_PASS | minisign -S -s $keyFile -m $asset
+            }
+            Remove-Item $keyFile -Force
+          }
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
@@ -46,4 +65,6 @@ jobs:
           files: |
             QuotaPulse-windows-x64-setup.exe
             QuotaPulse-windows-x64-portable.exe
+            QuotaPulse-windows-x64.sha256
+            *.minisig
           generate_release_notes: true

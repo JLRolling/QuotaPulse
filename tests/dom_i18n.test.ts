@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import { clampPercent, formatPercent } from "../src/dom.ts";
-import { getDictionary, resolveLocale } from "../src/i18n.ts";
+import { formatWindowReset, getDictionary, resolveLocale } from "../src/i18n.ts";
 
 test("clampPercent bounds numbers to 0..100 and rejects NaN/nullish", () => {
     assert.equal(clampPercent(null), null);
@@ -27,15 +27,51 @@ test("resolveLocale honors Polish and English tags and falls back to en", () => 
     assert.equal(resolveLocale("de-DE"), "en");
 });
 
-test("getDictionary returns localized labels and weekday formatting", () => {
+test("getDictionary returns localized labels and Polish plural forms", () => {
     const pl = getDictionary("pl");
     assert.equal(pl.locale, "pl");
     assert.equal(pl.t.status.needsInput, "Wymaga uwagi");
     assert.equal(pl.t.windowLabel("7d Weekly"), "7d Tyg.");
-    assert.equal(pl.t.resetLabel("Mon 10:30"), "Pon 10:30");
+    assert.equal(pl.t.updatedSeconds(1), "Zaktualizowano 1 sekundę temu");
+    assert.equal(pl.t.updatedSeconds(3), "Zaktualizowano 3 sekundy temu");
+    assert.equal(pl.t.updatedSeconds(12), "Zaktualizowano 12 sekund temu");
+    assert.equal(pl.t.updatedMinutes(2), "Zaktualizowano 2 minuty temu");
 
     const en = getDictionary("en");
     assert.equal(en.locale, "en");
     assert.equal(en.t.status.needsInput, "Needs input");
     assert.equal(en.t.resetLabel("Mon 10:30"), "Mon 10:30");
+});
+
+test("formatWindowReset uses resetsAtUnix with Intl formatting and Resetting state", () => {
+    const pl = getDictionary("pl");
+    const en = getDictionary("en");
+    const now = 1_700_000_000;
+
+    assert.equal(
+        formatWindowReset(
+            { kind: "short", resetsLabel: "2h 18m", resetsAtUnix: now + 8280 },
+            en.locale,
+            en.t,
+            now,
+        ),
+        "2h 18m",
+    );
+    assert.equal(
+        formatWindowReset(
+            { kind: "short", resetsLabel: "old", resetsAtUnix: now - 10 },
+            pl.locale,
+            pl.t,
+            now,
+        ),
+        "Resetowanie",
+    );
+
+    const weeklyPl = formatWindowReset(
+        { kind: "weekly", resetsLabel: "Thu 14:00", resetsAtUnix: now + 200_000 },
+        pl.locale,
+        pl.t,
+        now,
+    );
+    assert.ok(weeklyPl.length > 0 && !weeklyPl.includes("Thu"));
 });

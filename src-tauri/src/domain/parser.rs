@@ -45,6 +45,11 @@ struct AgyPoolPayload {
     resets_at: Option<i64>,
 }
 
+fn parse_rfc3339_unix(raw: Option<&str>) -> Option<f64> {
+    raw.and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+        .map(|dt| dt.timestamp() as f64)
+}
+
 fn clamp_percent(value: f64) -> f64 {
     if value.is_nan() {
         0.0
@@ -77,6 +82,7 @@ pub fn parse_claude_statusline(raw: &str, now_unix_secs: i64) -> Result<ParsedQu
                 .resets_at
                 .map(|ts| format_reset_countdown(ts, now_unix_secs))
                 .unwrap_or_else(|| "--".to_string()),
+            resets_at_unix: five.resets_at.map(|ts| ts as f64),
         });
     }
 
@@ -91,6 +97,7 @@ pub fn parse_claude_statusline(raw: &str, now_unix_secs: i64) -> Result<ParsedQu
                 .resets_at
                 .map(|ts| format_reset_label(ts, now_unix_secs, WindowKind::Weekly))
                 .unwrap_or_else(|| "--".to_string()),
+            resets_at_unix: seven.resets_at.map(|ts| ts as f64),
         });
     }
 
@@ -130,34 +137,32 @@ pub fn parse_claude_oauth_usage(raw: &str, now_unix_secs: i64) -> Result<ParsedQ
     if let Some(five) = root.five_hour {
         let pct = five.utilization.map(clamp_percent);
         primary_percent = pct;
-        let resets_label = five
-            .resets_at
-            .as_deref()
-            .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
-            .map(|dt| format_reset_countdown(dt.timestamp(), now_unix_secs))
+        let resets_at_unix = parse_rfc3339_unix(five.resets_at.as_deref());
+        let resets_label = resets_at_unix
+            .map(|ts| format_reset_countdown(ts as i64, now_unix_secs))
             .unwrap_or_else(|| "--".to_string());
         windows.push(QuotaWindow {
             label: "5h".to_string(),
             kind: WindowKind::Short,
             used_percent: pct,
             resets_label,
+            resets_at_unix,
         });
     }
 
     if let Some(seven) = root.seven_day {
         let pct = seven.utilization.map(clamp_percent);
         weekly_percent = pct;
-        let resets_label = seven
-            .resets_at
-            .as_deref()
-            .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
-            .map(|dt| format_reset_label(dt.timestamp(), now_unix_secs, WindowKind::Weekly))
+        let resets_at_unix = parse_rfc3339_unix(seven.resets_at.as_deref());
+        let resets_label = resets_at_unix
+            .map(|ts| format_reset_label(ts as i64, now_unix_secs, WindowKind::Weekly))
             .unwrap_or_else(|| "--".to_string());
         windows.push(QuotaWindow {
             label: "7d Weekly".to_string(),
             kind: WindowKind::Weekly,
             used_percent: pct,
             resets_label,
+            resets_at_unix,
         });
     }
 
@@ -240,11 +245,9 @@ pub fn parse_antigravity_quota_summary(
             let used_pct = bucket
                 .remaining_fraction
                 .map(|rem| clamp_percent((1.0 - rem) * 100.0));
-            let resets_label = bucket
-                .reset_time
-                .as_deref()
-                .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
-                .map(|dt| format_reset_label(dt.timestamp(), now_unix_secs, kind))
+            let resets_at_unix = parse_rfc3339_unix(bucket.reset_time.as_deref());
+            let resets_label = resets_at_unix
+                .map(|ts| format_reset_label(ts as i64, now_unix_secs, kind))
                 .unwrap_or_else(|| "--".to_string());
 
             if is_gemini || bucket.bucket_id.starts_with("gemini") {
@@ -253,6 +256,7 @@ pub fn parse_antigravity_quota_summary(
                     kind,
                     used_percent: used_pct,
                     resets_label,
+                    resets_at_unix,
                 };
                 if is_5h {
                     gemini_5h = Some(row);
@@ -265,6 +269,7 @@ pub fn parse_antigravity_quota_summary(
                     kind,
                     used_percent: used_pct,
                     resets_label,
+                    resets_at_unix,
                 };
                 if is_5h {
                     partner_5h = Some(row);
@@ -350,6 +355,7 @@ pub fn parse_agy_usage_json(raw: &str, now_unix_secs: i64) -> Result<ParsedQuota
             kind,
             used_percent: pct,
             resets_label,
+            resets_at_unix: pool.resets_at.map(|ts| ts as f64),
         });
     }
 
@@ -388,35 +394,120 @@ fn format_reset_label(resets_at_unix: i64, now_unix_secs: i64, kind: WindowKind)
     format_reset_countdown(resets_at_unix, now_unix_secs)
 }
 
-/// Builds a graceful placeholder quota when a detected tool has no server-side percentage API.
-pub fn build_local_activity_fallback(provider: ProviderId, source: &str) -> ParsedQuota {
-    let short_label = match provider {
-        ProviderId::Antigravity => "Gemini 5h",
-        _ => "5h",
-    };
-    let weekly_label = match provider {
-        ProviderId::Antigravity => "Gemini 7d",
-        _ => "7d Weekly",
-    };
+/// Builds an empty activity-only fallback when a detected tool has no server-side percentage API.
+pub fn build_local_activity_fallback(_provider: ProviderId, source: &str) -> ParsedQuota {
     ParsedQuota {
         primary_percent: None,
         weekly_percent: None,
-        windows: vec![
-            QuotaWindow {
-                label: short_label.to_string(),
-                kind: WindowKind::Short,
-                used_percent: None,
-                resets_label: "Local".to_string(),
-            },
-            QuotaWindow {
-                label: weekly_label.to_string(),
-                kind: WindowKind::Weekly,
-                used_percent: None,
-                resets_label: "Local".to_string(),
-            },
-        ],
+        windows: Vec::new(),
         data_source: source.to_string(),
     }
+}
+
+#[derive(Debug, Deserialize)]
+struct CodexRolloutLine {
+    #[serde(default)]
+    r#type: String,
+    payload: Option<CodexRolloutPayload>,
+}
+
+#[derive(Debug, Deserialize)]
+struct CodexRolloutPayload {
+    #[serde(default)]
+    r#type: String,
+    rate_limits: Option<CodexRateLimits>,
+}
+
+#[derive(Debug, Deserialize)]
+struct CodexRateLimits {
+    primary: Option<CodexRateWindow>,
+    secondary: Option<CodexRateWindow>,
+}
+
+#[derive(Debug, Deserialize)]
+struct CodexRateWindow {
+    used_percent: Option<f64>,
+    resets_in_seconds: Option<i64>,
+    resets_at: Option<i64>,
+}
+
+/// Parses the newest `token_count` `rate_limits` event from a Codex CLI rollout JSONL tail.
+pub fn parse_codex_rollout_rate_limits(raw_tail: &str, now_unix_secs: i64) -> Option<ParsedQuota> {
+    for line in raw_tail.lines().rev() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || !trimmed.contains("rate_limits") {
+            continue;
+        }
+        let Ok(entry) = serde_json::from_str::<CodexRolloutLine>(trimmed) else {
+            continue;
+        };
+        if entry.r#type != "event_msg" {
+            continue;
+        }
+        let Some(payload) = entry.payload else {
+            continue;
+        };
+        if payload.r#type != "token_count" {
+            continue;
+        }
+        let Some(limits) = payload.rate_limits else {
+            continue;
+        };
+
+        let mut windows = Vec::new();
+        let mut primary_percent = None;
+        let mut weekly_percent = None;
+
+        if let Some(p) = limits.primary {
+            let pct = p.used_percent.map(clamp_percent);
+            if pct.is_some() {
+                primary_percent = pct;
+                let reset_unix = p
+                    .resets_at
+                    .or_else(|| p.resets_in_seconds.map(|s| now_unix_secs + s.max(0)));
+                let resets_label = reset_unix
+                    .map(|ts| format_reset_countdown(ts, now_unix_secs))
+                    .unwrap_or_else(|| "--".to_string());
+                windows.push(QuotaWindow {
+                    label: "5h".to_string(),
+                    kind: WindowKind::Short,
+                    used_percent: pct,
+                    resets_label,
+                    resets_at_unix: reset_unix.map(|ts| ts as f64),
+                });
+            }
+        }
+
+        if let Some(s) = limits.secondary {
+            let pct = s.used_percent.map(clamp_percent);
+            if pct.is_some() {
+                weekly_percent = pct;
+                let reset_unix = s
+                    .resets_at
+                    .or_else(|| s.resets_in_seconds.map(|sec| now_unix_secs + sec.max(0)));
+                let resets_label = reset_unix
+                    .map(|ts| format_reset_label(ts, now_unix_secs, WindowKind::Weekly))
+                    .unwrap_or_else(|| "--".to_string());
+                windows.push(QuotaWindow {
+                    label: "7d Weekly".to_string(),
+                    kind: WindowKind::Weekly,
+                    used_percent: pct,
+                    resets_label,
+                    resets_at_unix: reset_unix.map(|ts| ts as f64),
+                });
+            }
+        }
+
+        if !windows.is_empty() {
+            return Some(ParsedQuota {
+                primary_percent,
+                weekly_percent,
+                windows,
+                data_source: "codex-rollout".to_string(),
+            });
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -540,5 +631,24 @@ mod tests {
 
         let empty_payload = r#"{"rate_limits":{}}"#;
         assert!(parse_claude_statusline(empty_payload, 1_000).is_err());
+    }
+
+    #[test]
+    fn parses_latest_codex_rollout_token_count_rate_limits() {
+        let now = 1_700_000_000_i64;
+        let tail = concat!(
+            r#"{"type":"event_msg","payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":12.0,"resets_in_seconds":3600}}}}"#,
+            "\n",
+            r#"{"type":"event_msg","payload":{"type":"agent_message","text":"hello"}}"#,
+            "\n",
+            r#"{"type":"event_msg","payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":38.5,"resets_in_seconds":1800},"secondary":{"used_percent":64.0,"resets_in_seconds":172800}}}}"#,
+            "\n",
+        );
+        let parsed = parse_codex_rollout_rate_limits(tail, now).expect("valid codex rollout");
+        assert_eq!(parsed.data_source, "codex-rollout");
+        assert_eq!(parsed.primary_percent, Some(38.5));
+        assert_eq!(parsed.weekly_percent, Some(64.0));
+        assert_eq!(parsed.windows.len(), 2);
+        assert_eq!(parsed.windows[0].resets_at_unix, Some((now + 1800) as f64));
     }
 }

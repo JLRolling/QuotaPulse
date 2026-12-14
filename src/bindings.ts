@@ -115,8 +115,11 @@ export type AppSnapshot_Serialize = {
 	updateAvailable: UpdateInfo_Serialize | null,
 };
 
+/**  Whether a provider card shows quota bars or activity-only status. */
+export type DisplayMode = "quota" | "activity";
+
 /**  Supported AI tools that QuotaPulse can auto-detect on Windows. */
-export type ProviderId = "claudeCode" | "antigravity" | "codexCli" | "geminiCli" | "cursor";
+export type ProviderId = "claudeCode" | "antigravity" | "codexCli" | "geminiCli" | "cursor" | "ollama";
 
 /**  Aggregated state for a single auto-detected AI provider. */
 export type ProviderSnapshot = ProviderSnapshot_Serialize | ProviderSnapshot_Deserialize;
@@ -131,6 +134,8 @@ export type ProviderSnapshot_Deserialize = {
 	windows: QuotaWindow_Deserialize[],
 	dataSource: string,
 	canFocusWindow: boolean,
+	displayMode: DisplayMode,
+	detailLabel?: string | null,
 };
 
 /**  Aggregated state for a single auto-detected AI provider. */
@@ -143,6 +148,8 @@ export type ProviderSnapshot_Serialize = {
 	windows: QuotaWindow_Serialize[],
 	dataSource: string,
 	canFocusWindow: boolean,
+	displayMode: DisplayMode,
+	detailLabel: string | null,
 };
 
 /**  A single quota progress row (e.g. `5h`, `7d Weekly`, `Gemini 5h`, `Partner 7d`). */
@@ -156,6 +163,8 @@ export type QuotaWindow_Deserialize = {
 	usedPercent?: number | null,
 	/**  Formatted reset time or countdown (e.g., `"2h 18m"` or `"Thu 14:00"`). */
 	resetsLabel: string,
+	/**  Reset instant as Unix seconds (`f64` keeps specta output a plain `number`). */
+	resetsAtUnix?: number | null,
 };
 
 /**  A single quota progress row (e.g. `5h`, `7d Weekly`, `Gemini 5h`, `Partner 7d`). */
@@ -166,6 +175,8 @@ export type QuotaWindow_Serialize = {
 	usedPercent: number | null,
 	/**  Formatted reset time or countdown (e.g., `"2h 18m"` or `"Thu 14:00"`). */
 	resetsLabel: string,
+	/**  Reset instant as Unix seconds (`f64` keeps specta output a plain `number`). */
+	resetsAtUnix: number | null,
 };
 
 /**  User preference for anchoring the taskbar strip along the active Windows taskbar. */

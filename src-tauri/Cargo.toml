@@ -21,7 +21,6 @@ serde_json = { version = "1.0", features = ["preserve_order"] }
 thiserror = "2.0"
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"] }
 chrono = { version = "0.4", features = ["clock"] }
-rusqlite = { version = "0.44", features = ["bundled"] }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls", "json"] }
 dirs = "6.0"
 sha2 = "0.11"

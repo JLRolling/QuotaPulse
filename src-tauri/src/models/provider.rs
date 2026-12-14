@@ -12,6 +12,7 @@ pub enum ProviderId {
     CodexCli,
     GeminiCli,
     Cursor,
+    Ollama,
 }
 
 impl ProviderId {
@@ -23,16 +24,18 @@ impl ProviderId {
             Self::CodexCli => "Codex",
             Self::GeminiCli => "Gemini",
             Self::Cursor => "Cursor",
+            Self::Ollama => "Ollama",
         }
     }
 
     /// Canonical list in deterministic display order.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::ClaudeCode,
         Self::Antigravity,
         Self::CodexCli,
         Self::GeminiCli,
         Self::Cursor,
+        Self::Ollama,
     ];
 }
 
@@ -44,6 +47,15 @@ pub enum AgentAttentionState {
     Idle,
     Working,
     NeedsInput,
+}
+
+/// Whether a provider card shows quota bars or activity-only status.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum DisplayMode {
+    #[default]
+    Quota,
+    Activity,
 }
 
 /// Time-window category used to differentiate 5h rolling vs 7d weekly bars.
@@ -64,6 +76,8 @@ pub struct QuotaWindow {
     pub used_percent: Option<f64>,
     /// Formatted reset time or countdown (e.g., `"2h 18m"` or `"Thu 14:00"`).
     pub resets_label: String,
+    /// Reset instant as Unix seconds (`f64` keeps specta output a plain `number`).
+    pub resets_at_unix: Option<f64>,
 }
 
 /// Aggregated state for a single auto-detected AI provider.
@@ -78,4 +92,6 @@ pub struct ProviderSnapshot {
     pub windows: Vec<QuotaWindow>,
     pub data_source: String,
     pub can_focus_window: bool,
+    pub display_mode: DisplayMode,
+    pub detail_label: Option<String>,
 }

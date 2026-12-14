@@ -17,14 +17,18 @@ use tauri::tray::TrayIconBuilder;
 use tauri::{Manager, WindowEvent};
 use tauri_specta::{collect_commands, collect_events, Builder, Event};
 
-use crate::config::constants::{FLYOUT_WINDOW_LABEL, TASKBAR_WATCH_INTERVAL_MS};
+use crate::config::constants::{
+    FLYOUT_WINDOW_LABEL, MIN_REFRESH_INTERVAL_SECS, TASKBAR_WATCH_INTERVAL_MS,
+};
 use crate::config::settings::{app_data_dir, load_settings_from};
 use crate::ipc::commands::{
     check_for_updates, focus_provider, get_snapshot, get_theme_tokens, hide_flyout, install_update,
-    refresh_now, refresh_snapshot_internal, set_auto_update, set_autostart, set_claude_hooks,
-    set_flyout_settings_open, set_taskbar_placement, toggle_flyout, toggle_flyout_internal,
+    refresh_now, refresh_snapshot_internal, reposition_flyout, set_auto_update, set_autostart,
+    set_claude_hooks, set_flyout_settings_open, set_taskbar_placement, toggle_flyout,
+    toggle_flyout_internal,
 };
 use crate::models::app_state::{AppSnapshot, SharedState};
+use crate::models::provider::ProviderId;
 use crate::models::theme::ThemeTokens;
 
 /// Builds the `tauri-specta` command and event registry.
@@ -168,10 +172,24 @@ pub fn run() {
                 let mut tick_count: u64 = 0;
 
                 loop {
-                    let interval_secs =
-                        u64::from(poll_state.inner.read().await.settings.refresh_interval_secs);
+                    let (interval_secs, ollama_active) = {
+                        let guard = poll_state.inner.read().await;
+                        let ollama_running = guard
+                            .providers
+                            .iter()
+                            .any(|p| p.id == ProviderId::Ollama && p.can_focus_window);
+                        (
+                            u64::from(guard.settings.refresh_interval_secs),
+                            ollama_running,
+                        )
+                    };
+                    let effective_interval = if ollama_active {
+                        interval_secs.min(u64::from(MIN_REFRESH_INTERVAL_SECS))
+                    } else {
+                        interval_secs
+                    };
                     let ticks_per_refresh =
-                        ((interval_secs * 1000) / TASKBAR_WATCH_INTERVAL_MS).max(1);
+                        ((effective_interval * 1000) / TASKBAR_WATCH_INTERVAL_MS).max(1);
 
                     if tick_count.is_multiple_of(ticks_per_refresh) {
                         let _ = refresh_snapshot_internal(&app_handle, &poll_state, false).await;
@@ -181,7 +199,7 @@ pub fn run() {
                         io::win_taskbar_strip::update_taskbar_strip(&snap, flyout.as_ref());
                     }
 
-                    if tick_count.is_multiple_of(6) {
+                    if tick_count.is_multiple_of(2) {
                         if let Some(current_theme) = io::win_theme::try_read_windows_theme_tokens()
                         {
                             if current_theme != last_theme {
@@ -232,18 +250,8 @@ pub fn run() {
                         };
                         if let Some(flyout) = upd_app.get_webview_window(FLYOUT_WINDOW_LABEL) {
                             if flyout.is_visible().unwrap_or(false) {
-                                let total_rows: usize =
-                                    snapshot.providers.iter().map(|p| p.windows.len()).sum();
                                 let settings_open = upd_state.settings_open.load(Ordering::Relaxed);
-                                io::win_taskbar::position_flyout_window(
-                                    &flyout,
-                                    snapshot.providers.len(),
-                                    total_rows,
-                                    settings_open,
-                                    snapshot.update_available.is_some(),
-                                    snapshot.settings.taskbar_placement,
-                                    false,
-                                );
+                                reposition_flyout(&flyout, &snapshot, settings_open, false);
                             }
                         }
                         let _ = snapshot.emit(&upd_app);

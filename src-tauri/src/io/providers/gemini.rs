@@ -49,6 +49,8 @@ impl ProviderAdapter for GeminiAdapter {
             id: ProviderId::GeminiCli,
             name: ProviderId::GeminiCli.display_name().to_string(),
             attention,
+            display_mode: super::display_mode_for(&parsed),
+            detail_label: None,
             primary_percent: parsed.primary_percent,
             weekly_percent: parsed.weekly_percent,
             windows: parsed.windows,

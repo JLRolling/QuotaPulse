@@ -76,6 +76,23 @@ pub async fn refresh_snapshot_internal(
     snapshot
 }
 
+/// Repositions the flyout window relative to the taskbar strip using current snapshot metrics.
+pub fn reposition_flyout(
+    flyout: &tauri::WebviewWindow,
+    snapshot: &AppSnapshot,
+    settings_open: bool,
+    activate: bool,
+) {
+    position_flyout_window(
+        flyout,
+        &snapshot.providers,
+        settings_open,
+        snapshot.update_available.is_some(),
+        snapshot.settings.taskbar_placement,
+        activate,
+    );
+}
+
 /// Toggles the flyout popover from either the native Win32 taskbar strip click or IPC.
 pub async fn toggle_flyout_internal(app: &AppHandle, state: &SharedState) -> Result<bool, String> {
     let flyout = app
@@ -97,17 +114,8 @@ pub async fn toggle_flyout_internal(app: &AppHandle, state: &SharedState) -> Res
     }
 
     let snapshot = state.inner.read().await.clone();
-    let total_rows: usize = snapshot.providers.iter().map(|p| p.windows.len()).sum();
     let settings_open = state.settings_open.load(Ordering::Relaxed);
-    position_flyout_window(
-        &flyout,
-        snapshot.providers.len(),
-        total_rows,
-        settings_open,
-        snapshot.update_available.is_some(),
-        snapshot.settings.taskbar_placement,
-        true,
-    );
+    reposition_flyout(&flyout, &snapshot, settings_open, true);
     let _ = flyout.show();
     let _ = flyout.set_focus();
     Ok(true)
@@ -146,16 +154,7 @@ pub async fn set_flyout_settings_open(
     if let Some(flyout) = app.get_webview_window(FLYOUT_WINDOW_LABEL) {
         if flyout.is_visible().unwrap_or(false) {
             let snapshot = state.inner.read().await.clone();
-            let total_rows: usize = snapshot.providers.iter().map(|p| p.windows.len()).sum();
-            position_flyout_window(
-                &flyout,
-                snapshot.providers.len(),
-                total_rows,
-                open,
-                snapshot.update_available.is_some(),
-                snapshot.settings.taskbar_placement,
-                true,
-            );
+            reposition_flyout(&flyout, &snapshot, open, true);
         }
     }
     Ok(())
@@ -260,17 +259,8 @@ pub async fn set_taskbar_placement(
     update_taskbar_strip(&snapshot, flyout.as_ref());
     if let Some(ref f) = flyout {
         if f.is_visible().unwrap_or(false) {
-            let total_rows: usize = snapshot.providers.iter().map(|p| p.windows.len()).sum();
             let settings_open = state.settings_open.load(Ordering::Relaxed);
-            position_flyout_window(
-                f,
-                snapshot.providers.len(),
-                total_rows,
-                settings_open,
-                snapshot.update_available.is_some(),
-                placement,
-                true,
-            );
+            reposition_flyout(f, &snapshot, settings_open, true);
         }
     }
     let _ = snapshot.emit(&app);
@@ -295,17 +285,8 @@ pub async fn check_for_updates(
 
     if let Some(flyout) = app.get_webview_window(FLYOUT_WINDOW_LABEL) {
         if flyout.is_visible().unwrap_or(false) {
-            let total_rows: usize = snapshot.providers.iter().map(|p| p.windows.len()).sum();
             let settings_open = state.settings_open.load(Ordering::Relaxed);
-            position_flyout_window(
-                &flyout,
-                snapshot.providers.len(),
-                total_rows,
-                settings_open,
-                snapshot.update_available.is_some(),
-                snapshot.settings.taskbar_placement,
-                true,
-            );
+            reposition_flyout(&flyout, &snapshot, settings_open, true);
         }
     }
     let _ = snapshot.emit(&app);

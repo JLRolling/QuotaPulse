@@ -91,6 +91,19 @@ pub fn resolve_launch_target(
             }
             probe.find_in_path("cursor.exe").map(LaunchTarget::GuiApp)
         }
+        ProviderId::Ollama => {
+            let gui = roots.local_app_data.join(r"Programs\Ollama\ollama app.exe");
+            if probe.exists(&gui) {
+                return Some(LaunchTarget::GuiApp(gui));
+            }
+            let local_exe = roots.local_app_data.join(r"Programs\Ollama\ollama.exe");
+            if probe.exists(&local_exe) {
+                return Some(LaunchTarget::GuiApp(local_exe));
+            }
+            probe
+                .find_in_path("ollama.exe")
+                .map(LaunchTarget::TerminalCli)
+        }
     }
 }
 
@@ -136,6 +149,11 @@ fn is_provider_installed(id: ProviderId, probe: &dyn FsProbe, roots: &DetectionR
             probe.find_in_path("cursor.exe").is_some()
                 || probe.exists(&roots.local_app_data.join(r"Programs\cursor\Cursor.exe"))
                 || probe.exists(&roots.roaming_app_data.join("Cursor"))
+        }
+        ProviderId::Ollama => {
+            probe.find_in_path("ollama.exe").is_some()
+                || probe.exists(&roots.local_app_data.join(r"Programs\Ollama\ollama app.exe"))
+                || probe.exists(&roots.user_profile.join(".ollama"))
         }
     }
 }

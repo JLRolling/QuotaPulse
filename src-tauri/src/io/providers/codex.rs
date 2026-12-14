@@ -1,12 +1,66 @@
 use std::collections::HashSet;
+use std::fs;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use crate::domain::attention::{evaluate_attention_state, AttentionSignals};
 use crate::domain::detector::DetectionRoots;
+use crate::domain::parser::{parse_codex_rollout_rate_limits, ParsedQuota};
 use crate::io::providers::cache::resolve_quota_with_cache;
-use crate::io::providers::{has_running_process, latest_mtime_secs, ProviderAdapter};
+use crate::io::providers::{
+    display_mode_for, has_running_process, latest_mtime_secs, ProviderAdapter,
+};
 use crate::models::provider::{ProviderId, ProviderSnapshot};
 
 pub struct CodexAdapter;
+
+const ROLLOUT_TAIL_BYTES: u64 = 65_536;
+
+fn find_newest_rollout(dir: &Path, depth: usize, best: &mut Option<(SystemTime, PathBuf)>) {
+    if depth == 0 {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        if meta.is_file() {
+            let name = entry.file_name();
+            let name_str = name.to_string_lossy();
+            if name_str.starts_with("rollout-") && name_str.ends_with(".jsonl") {
+                if let Ok(mtime) = meta.modified() {
+                    if best.as_ref().is_none_or(|(cur, _)| mtime > *cur) {
+                        *best = Some((mtime, path));
+                    }
+                }
+            }
+        } else if meta.is_dir() && depth > 1 {
+            find_newest_rollout(&path, depth - 1, best);
+        }
+    }
+}
+
+fn read_codex_rollout_quota(roots: &DetectionRoots, now_unix_secs: i64) -> Option<ParsedQuota> {
+    let sessions_dir = roots.user_profile.join(".codex").join("sessions");
+    let mut newest: Option<(SystemTime, PathBuf)> = None;
+    find_newest_rollout(&sessions_dir, 4, &mut newest);
+    let (_, path) = newest?;
+
+    let mut file = fs::File::open(path).ok()?;
+    let meta = file.metadata().ok()?;
+    let tail_start = meta.len().saturating_sub(ROLLOUT_TAIL_BYTES);
+    file.seek(SeekFrom::Start(tail_start)).ok()?;
+
+    let mut buf = Vec::new();
+    file.read_to_end(&mut buf).ok()?;
+    let text = String::from_utf8_lossy(&buf);
+    parse_codex_rollout_rate_limits(&text, now_unix_secs)
+}
 
 impl ProviderAdapter for CodexAdapter {
     fn id(&self) -> ProviderId {
@@ -19,10 +73,11 @@ impl ProviderAdapter for CodexAdapter {
         running_procs: &HashSet<String>,
         now_unix_secs: i64,
     ) -> ProviderSnapshot {
+        let live = read_codex_rollout_quota(roots, now_unix_secs);
         let parsed = resolve_quota_with_cache(
             ProviderId::CodexCli,
             "codex",
-            None,
+            live,
             "codex-local",
             now_unix_secs,
         );
@@ -40,6 +95,7 @@ impl ProviderAdapter for CodexAdapter {
             now_unix_secs,
         );
 
+        let display_mode = display_mode_for(&parsed);
         ProviderSnapshot {
             id: ProviderId::CodexCli,
             name: ProviderId::CodexCli.display_name().to_string(),
@@ -49,6 +105,8 @@ impl ProviderAdapter for CodexAdapter {
             windows: parsed.windows,
             data_source: parsed.data_source,
             can_focus_window: process_running,
+            display_mode,
+            detail_label: None,
         }
     }
 }

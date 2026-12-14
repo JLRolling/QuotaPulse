@@ -7,10 +7,10 @@ use std::os::windows::ffi::OsStrExt;
 use crate::config::constants::SHELL_TRAY_WND_CLASS;
 use crate::config::settings::TaskbarPlacement;
 use crate::domain::layout::{
-    compute_flyout_rect_for_strip, compute_strip_local_rect, infer_taskbar_edge, PixelRect,
-    TaskbarEdge, TaskbarGeometry,
+    compute_flyout_rect_for_strip, compute_strip_local_rect, flyout_metrics, infer_taskbar_edge,
+    PixelRect, SlotKind, TaskbarEdge, TaskbarGeometry,
 };
-use crate::models::provider::ProviderId;
+use crate::models::provider::{ProviderId, ProviderSnapshot};
 
 #[cfg(windows)]
 fn rect_to_pixel(r: windows::Win32::Foundation::RECT) -> PixelRect {
@@ -171,8 +171,7 @@ pub fn is_fullscreen_active() -> bool {
 #[cfg(windows)]
 pub fn position_flyout_window(
     window: &tauri::WebviewWindow,
-    provider_count: usize,
-    total_windows_count: usize,
+    providers: &[ProviderSnapshot],
     settings_open: bool,
     has_update_banner: bool,
     placement: TaskbarPlacement,
@@ -185,12 +184,13 @@ pub fn position_flyout_window(
     let Some((_, geom)) = query_taskbar_geometry() else {
         return;
     };
-    let strip_local = compute_strip_local_rect(&geom, provider_count, placement);
+    let slots: Vec<SlotKind> = providers.iter().map(SlotKind::from_provider).collect();
+    let strip_local = compute_strip_local_rect(&geom, &slots, placement);
+    let metrics = flyout_metrics(providers);
     let flyout = compute_flyout_rect_for_strip(
         &geom,
         strip_local,
-        provider_count,
-        total_windows_count,
+        &metrics,
         settings_open,
         has_update_banner,
     );
@@ -217,8 +217,7 @@ pub fn position_flyout_window(
 #[cfg(not(windows))]
 pub fn position_flyout_window(
     _window: &tauri::WebviewWindow,
-    _provider_count: usize,
-    _total_windows_count: usize,
+    _providers: &[ProviderSnapshot],
     _settings_open: bool,
     _has_update_banner: bool,
     _placement: TaskbarPlacement,
@@ -289,6 +288,7 @@ pub fn focus_provider_window(provider: ProviderId) -> Result<(), String> {
     let targets: &[&str] = match provider {
         ProviderId::Antigravity => &["Antigravity.exe"],
         ProviderId::Cursor => &["Cursor.exe"],
+        ProviderId::Ollama => &["ollama app.exe", "ollama.exe"],
         ProviderId::GeminiCli => &[
             "Gemini.exe",
             "WindowsTerminal.exe",
@@ -461,26 +461,30 @@ fn launch_provider(provider: ProviderId) -> Result<(), String> {
             .map(|_| ())
             .map_err(|e| format!("Failed to start {}: {e}", provider.display_name())),
         LaunchTarget::TerminalCli(cli) => {
-            if let Some(wt) = probe.find_in_path("wt.exe") {
-                Command::new(wt)
-                    .arg("-d")
-                    .arg(&roots.user_profile)
-                    .arg("cmd.exe")
-                    .arg("/k")
-                    .arg(&cli)
-                    .spawn()
-                    .map(|_| ())
-                    .map_err(|e| format!("Failed to start {}: {e}", provider.display_name()))
-            } else {
-                Command::new("cmd.exe")
-                    .arg("/k")
-                    .arg(&cli)
-                    .current_dir(&roots.user_profile)
-                    .creation_flags(CREATE_NEW_CONSOLE)
-                    .spawn()
-                    .map(|_| ())
-                    .map_err(|e| format!("Failed to start {}: {e}", provider.display_name()))
+            let cli_str = cli.to_string_lossy();
+            let has_wt_meta =
+                cli_str.contains(';') || roots.user_profile.to_string_lossy().contains(';');
+            if !has_wt_meta {
+                if let Some(wt) = probe.find_in_path("wt.exe") {
+                    return Command::new(wt)
+                        .arg("-d")
+                        .arg(&roots.user_profile)
+                        .arg("cmd.exe")
+                        .arg("/k")
+                        .arg(&cli)
+                        .spawn()
+                        .map(|_| ())
+                        .map_err(|e| format!("Failed to start {}: {e}", provider.display_name()));
+                }
             }
+            Command::new("cmd.exe")
+                .arg("/k")
+                .arg(&cli)
+                .current_dir(&roots.user_profile)
+                .creation_flags(CREATE_NEW_CONSOLE)
+                .spawn()
+                .map(|_| ())
+                .map_err(|e| format!("Failed to start {}: {e}", provider.display_name()))
         }
     }
 }

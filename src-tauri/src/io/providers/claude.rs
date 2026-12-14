@@ -40,6 +40,19 @@ struct PersistedOAuthCache {
 }
 
 static CLAUDE_OAUTH_CACHE: Mutex<Option<OAuthCache>> = Mutex::new(None);
+static CLAUDE_HTTP_CLIENT: std::sync::OnceLock<Option<reqwest::blocking::Client>> =
+    std::sync::OnceLock::new();
+
+fn shared_claude_client() -> Option<&'static reqwest::blocking::Client> {
+    CLAUDE_HTTP_CLIENT
+        .get_or_init(|| {
+            reqwest::blocking::Client::builder()
+                .timeout(Duration::from_millis(2500))
+                .build()
+                .ok()
+        })
+        .as_ref()
+}
 
 #[derive(Debug, Deserialize)]
 struct ClaudeCredentialsFile {
@@ -188,35 +201,34 @@ fn query_claude_oauth_usage_cached(
                     .is_some_and(|t| !t.trim().is_empty()) =>
         {
             let access_token = tok.access_token.unwrap_or_default();
-            let client = reqwest::blocking::Client::builder()
-                .timeout(Duration::from_millis(2500))
-                .build();
-            match client.and_then(|c| {
-                c.get(OAUTH_USAGE_URL)
+            match shared_claude_client() {
+                Some(c) => match c
+                    .get(OAUTH_USAGE_URL)
                     .header("Authorization", format!("Bearer {access_token}"))
                     .header("anthropic-beta", "oauth-2025-04-20")
                     .header("User-Agent", "claude-code/2.1.0")
                     .send()
-            }) {
-                Ok(resp) if resp.status().is_success() => match resp.text() {
-                    Ok(body) => match parse_claude_oauth_usage(&body, now_unix_secs) {
-                        Ok(parsed) => OAuthFetchOutcome::Success(parsed),
+                {
+                    Ok(resp) if resp.status().is_success() => match resp.text() {
+                        Ok(body) => match parse_claude_oauth_usage(&body, now_unix_secs) {
+                            Ok(parsed) => OAuthFetchOutcome::Success(parsed),
+                            Err(_) => OAuthFetchOutcome::Backoff(OAUTH_ERROR_BACKOFF),
+                        },
                         Err(_) => OAuthFetchOutcome::Backoff(OAUTH_ERROR_BACKOFF),
                     },
-                    Err(_) => OAuthFetchOutcome::Backoff(OAUTH_ERROR_BACKOFF),
+                    Ok(resp) if resp.status().as_u16() == 429 => {
+                        let retry_secs = resp
+                            .headers()
+                            .get("retry-after")
+                            .and_then(|v| v.to_str().ok())
+                            .and_then(|s| s.trim().parse::<u64>().ok())
+                            .map(|s| s.clamp(120, 900))
+                            .unwrap_or(180);
+                        OAuthFetchOutcome::RateLimited(Duration::from_secs(retry_secs))
+                    }
+                    Ok(_) | Err(_) => OAuthFetchOutcome::Backoff(OAUTH_ERROR_BACKOFF),
                 },
-                Ok(resp) if resp.status().as_u16() == 429 => {
-                    let retry_secs = resp
-                        .headers()
-                        .get("retry-after")
-                        .and_then(|v| v.to_str().ok())
-                        .and_then(|s| s.trim().parse::<u64>().ok())
-                        .map(|s| s.clamp(120, 900))
-                        .unwrap_or(180);
-                    OAuthFetchOutcome::RateLimited(Duration::from_secs(retry_secs))
-                }
-                Ok(_) => OAuthFetchOutcome::Backoff(OAUTH_ERROR_BACKOFF),
-                Err(_) => OAuthFetchOutcome::Backoff(OAUTH_ERROR_BACKOFF),
+                None => OAuthFetchOutcome::Backoff(OAUTH_ERROR_BACKOFF),
             }
         }
         _ => OAuthFetchOutcome::Backoff(OAUTH_ERROR_BACKOFF),
@@ -349,6 +361,8 @@ impl ProviderAdapter for ClaudeAdapter {
             id: ProviderId::ClaudeCode,
             name: ProviderId::ClaudeCode.display_name().to_string(),
             attention,
+            display_mode: super::display_mode_for(&parsed),
+            detail_label: None,
             primary_percent: parsed.primary_percent,
             weekly_percent: parsed.weekly_percent,
             windows: parsed.windows,

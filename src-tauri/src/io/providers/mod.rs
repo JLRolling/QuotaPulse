@@ -4,6 +4,7 @@ pub mod claude;
 pub mod codex;
 pub mod cursor;
 pub mod gemini;
+pub mod ollama;
 
 use std::collections::HashSet;
 use std::fs;
@@ -12,8 +13,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::domain::detector::DetectionRoots;
 use crate::domain::parser::{build_local_activity_fallback, ParsedQuota};
-use crate::io::providers::cache::{load_cached_quota_from, mark_cached_source};
-use crate::models::provider::{AgentAttentionState, ProviderId, ProviderSnapshot};
+use crate::io::providers::cache::{has_real_quota, load_cached_quota_from, mark_cached_source};
+use crate::models::provider::{AgentAttentionState, DisplayMode, ProviderId, ProviderSnapshot};
 
 /// Common read-only adapter interface for each auto-detected AI provider.
 pub trait ProviderAdapter: Send + Sync {
@@ -81,17 +82,42 @@ fn provider_cache_keys(id: ProviderId) -> (&'static str, &'static str) {
         ProviderId::CodexCli => ("codex", "codex-local"),
         ProviderId::GeminiCli => ("gemini", "gemini-local"),
         ProviderId::Cursor => ("cursor", "cursor-local"),
+        ProviderId::Ollama => ("ollama", "ollama-local"),
+    }
+}
+
+/// `Quota` when the payload carries a real percentage, otherwise `Activity`.
+pub fn display_mode_for(parsed: &ParsedQuota) -> DisplayMode {
+    if has_real_quota(parsed) {
+        DisplayMode::Quota
+    } else {
+        DisplayMode::Activity
     }
 }
 
 fn idle_snapshot(id: ProviderId, parsed: ParsedQuota) -> ProviderSnapshot {
+    let is_quota = has_real_quota(&parsed);
     ProviderSnapshot {
         id,
         name: id.display_name().to_string(),
         attention: AgentAttentionState::Idle,
-        primary_percent: parsed.primary_percent,
-        weekly_percent: parsed.weekly_percent,
-        windows: parsed.windows,
+        display_mode: if is_quota {
+            DisplayMode::Quota
+        } else {
+            DisplayMode::Activity
+        },
+        detail_label: None,
+        primary_percent: if is_quota {
+            parsed.primary_percent
+        } else {
+            None
+        },
+        weekly_percent: if is_quota {
+            parsed.weekly_percent
+        } else {
+            None
+        },
+        windows: if is_quota { parsed.windows } else { Vec::new() },
         data_source: parsed.data_source,
         can_focus_window: false,
     }
@@ -162,6 +188,7 @@ fn collect_adapter(
         ProviderId::CodexCli => codex::CodexAdapter.collect(roots, running_procs, now_unix_secs),
         ProviderId::GeminiCli => gemini::GeminiAdapter.collect(roots, running_procs, now_unix_secs),
         ProviderId::Cursor => cursor::CursorAdapter.collect(roots, running_procs, now_unix_secs),
+        ProviderId::Ollama => ollama::OllamaAdapter.collect(roots, running_procs, now_unix_secs),
     }
 }
 
