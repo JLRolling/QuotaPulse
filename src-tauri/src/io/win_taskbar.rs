@@ -174,6 +174,7 @@ pub fn position_flyout_window(
     provider_count: usize,
     total_windows_count: usize,
     settings_open: bool,
+    has_update_banner: bool,
     placement: TaskbarPlacement,
     activate: bool,
 ) {
@@ -191,6 +192,7 @@ pub fn position_flyout_window(
         provider_count,
         total_windows_count,
         settings_open,
+        has_update_banner,
     );
     let flags = if activate {
         SWP_SHOWWINDOW
@@ -218,6 +220,7 @@ pub fn position_flyout_window(
     _provider_count: usize,
     _total_windows_count: usize,
     _settings_open: bool,
+    _has_update_banner: bool,
     _placement: TaskbarPlacement,
     _activate: bool,
 ) {

@@ -20,9 +20,9 @@ use tauri_specta::{collect_commands, collect_events, Builder, Event};
 use crate::config::constants::{FLYOUT_WINDOW_LABEL, TASKBAR_WATCH_INTERVAL_MS};
 use crate::config::settings::{app_data_dir, load_settings_from};
 use crate::ipc::commands::{
-    focus_provider, get_snapshot, get_theme_tokens, hide_flyout, refresh_now,
-    refresh_snapshot_internal, set_autostart, set_claude_hooks, set_flyout_settings_open,
-    set_taskbar_placement, toggle_flyout, toggle_flyout_internal,
+    check_for_updates, focus_provider, get_snapshot, get_theme_tokens, hide_flyout, install_update,
+    refresh_now, refresh_snapshot_internal, set_autostart, set_claude_hooks,
+    set_flyout_settings_open, set_taskbar_placement, toggle_flyout, toggle_flyout_internal,
 };
 use crate::models::app_state::{AppSnapshot, SharedState};
 use crate::models::theme::ThemeTokens;
@@ -41,6 +41,8 @@ pub fn build_specta_registry() -> Builder<tauri::Wry> {
             set_autostart,
             set_claude_hooks,
             set_taskbar_placement,
+            check_for_updates,
+            install_update,
         ])
         .events(collect_events![AppSnapshot, ThemeTokens])
 }
@@ -68,6 +70,7 @@ pub fn run() {
     let shared_state = SharedState::default();
     {
         let mut guard = shared_state.inner.blocking_write();
+        guard.app_version = env!("CARGO_PKG_VERSION").to_string();
         guard.settings = initial_settings;
         guard.theme = io::win_theme::read_windows_theme_tokens();
         guard.locale = initial_locale.clone();
@@ -193,6 +196,42 @@ pub fn run() {
 
                     tick_count = tick_count.wrapping_add(1);
                     tokio::time::sleep(Duration::from_millis(TASKBAR_WATCH_INTERVAL_MS)).await;
+                }
+            });
+
+            let upd_app = app.handle().clone();
+            let upd_state = shared_state.clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                loop {
+                    if let Ok(Ok(found)) =
+                        tokio::task::spawn_blocking(|| io::updater::check_for_updates(false)).await
+                    {
+                        let snapshot = {
+                            let mut guard = upd_state.inner.write().await;
+                            guard.app_version = env!("CARGO_PKG_VERSION").to_string();
+                            guard.update_available = found;
+                            guard.clone()
+                        };
+                        if let Some(flyout) = upd_app.get_webview_window(FLYOUT_WINDOW_LABEL) {
+                            if flyout.is_visible().unwrap_or(false) {
+                                let total_rows: usize =
+                                    snapshot.providers.iter().map(|p| p.windows.len()).sum();
+                                let settings_open = upd_state.settings_open.load(Ordering::Relaxed);
+                                io::win_taskbar::position_flyout_window(
+                                    &flyout,
+                                    snapshot.providers.len(),
+                                    total_rows,
+                                    settings_open,
+                                    snapshot.update_available.is_some(),
+                                    snapshot.settings.taskbar_placement,
+                                    false,
+                                );
+                            }
+                        }
+                        let _ = snapshot.emit(&upd_app);
+                    }
+                    tokio::time::sleep(Duration::from_secs(6 * 3600)).await;
                 }
             });
 

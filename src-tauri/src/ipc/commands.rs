@@ -18,7 +18,7 @@ use crate::io::win_taskbar::{
 };
 use crate::io::win_taskbar_strip::update_taskbar_strip;
 use crate::io::win_theme::try_read_windows_theme_tokens;
-use crate::models::app_state::{AppSnapshot, SharedState};
+use crate::models::app_state::{AppSnapshot, SharedState, UpdateInfo};
 use crate::models::provider::{AgentAttentionState, ProviderId};
 use crate::models::theme::ThemeTokens;
 
@@ -53,6 +53,7 @@ pub async fn refresh_snapshot_internal(app: &AppHandle, state: &SharedState) -> 
     let now_ms = Utc::now().timestamp_millis() as f64;
     let snapshot = {
         let mut guard = state.inner.write().await;
+        guard.app_version = env!("CARGO_PKG_VERSION").to_string();
         guard.detected_count = providers_data.len() as u32;
         guard.providers = providers_data;
         guard.updated_unix_ms = now_ms;
@@ -98,6 +99,7 @@ pub async fn toggle_flyout_internal(app: &AppHandle, state: &SharedState) -> Res
         snapshot.providers.len(),
         total_rows,
         settings_open,
+        snapshot.update_available.is_some(),
         snapshot.settings.taskbar_placement,
         true,
     );
@@ -145,6 +147,7 @@ pub async fn set_flyout_settings_open(
                 snapshot.providers.len(),
                 total_rows,
                 open,
+                snapshot.update_available.is_some(),
                 snapshot.settings.taskbar_placement,
                 true,
             );
@@ -239,6 +242,7 @@ pub async fn set_taskbar_placement(
                 snapshot.providers.len(),
                 total_rows,
                 settings_open,
+                snapshot.update_available.is_some(),
                 placement,
                 true,
             );
@@ -246,4 +250,57 @@ pub async fn set_taskbar_placement(
     }
     let _ = snapshot.emit(&app);
     Ok(snapshot)
+}
+
+#[tauri::command]
+pub async fn check_for_updates(
+    app: AppHandle,
+    state: State<'_, SharedState>,
+) -> Result<Option<UpdateInfo>, String> {
+    let result = tokio::task::spawn_blocking(|| crate::io::updater::check_for_updates(true))
+        .await
+        .map_err(|e| format!("update check task failed: {e}"))??;
+
+    let snapshot = {
+        let mut guard = state.inner.write().await;
+        guard.app_version = env!("CARGO_PKG_VERSION").to_string();
+        guard.update_available = result.clone();
+        guard.clone()
+    };
+
+    if let Some(flyout) = app.get_webview_window(FLYOUT_WINDOW_LABEL) {
+        if flyout.is_visible().unwrap_or(false) {
+            let total_rows: usize = snapshot.providers.iter().map(|p| p.windows.len()).sum();
+            let settings_open = state.settings_open.load(Ordering::Relaxed);
+            position_flyout_window(
+                &flyout,
+                snapshot.providers.len(),
+                total_rows,
+                settings_open,
+                snapshot.update_available.is_some(),
+                snapshot.settings.taskbar_placement,
+                true,
+            );
+        }
+    }
+    let _ = snapshot.emit(&app);
+    Ok(result)
+}
+
+#[tauri::command]
+pub async fn install_update(app: AppHandle, state: State<'_, SharedState>) -> Result<(), String> {
+    let info = state
+        .inner
+        .read()
+        .await
+        .update_available
+        .clone()
+        .ok_or_else(|| "no update available".to_string())?;
+
+    tokio::task::spawn_blocking(move || crate::io::updater::download_and_install_update(&info))
+        .await
+        .map_err(|e| format!("install update task failed: {e}"))??;
+
+    app.exit(0);
+    Ok(())
 }

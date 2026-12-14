@@ -5,6 +5,7 @@ import type {
     ProviderSnapshot_Serialize,
     QuotaWindow_Serialize,
     TaskbarPlacement,
+    UpdateInfo,
 } from "./bindings";
 import { clampPercent, formatPercent, h, svgIcon } from "./dom";
 import { getDictionary, type UiDictionary } from "./i18n";
@@ -22,6 +23,9 @@ let settingsOpen = false;
 let scanning = false;
 let savingSetting = false;
 let errorBanner: string | null = null;
+let checkingUpdates = false;
+let installingUpdate = false;
+let updateCheckNote: string | null = null;
 let lastBlurredAt = 0;
 let previousAttention = new Map<ProviderId, string>();
 let liveAnnouncement = "";
@@ -249,6 +253,75 @@ function placementSelector(snapshot: AppSnapshot_Serialize, t: UiDictionary): HT
     );
 }
 
+function updateBannerSection(info: UpdateInfo, t: UiDictionary): HTMLElement {
+    const installBtn = h(
+        "button",
+        "update-install-btn",
+        installingUpdate ? t.updateInstalling : t.updateInstallBtn,
+    );
+    installBtn.type = "button";
+    installBtn.disabled = installingUpdate;
+    installBtn.dataset.focusKey = "installUpdate";
+    installBtn.addEventListener("click", () => {
+        if (installingUpdate) return;
+        installingUpdate = true;
+        errorBanner = null;
+        render();
+        void commands.installUpdate().catch((err) => {
+            installingUpdate = false;
+            const msg = err instanceof Error ? err.message : String(err);
+            errorBanner = `${t.updateErrorPrefix}: ${msg}`;
+            render();
+        });
+    });
+
+    return h(
+        "div",
+        "update-banner",
+        h("span", "update-banner-text", t.updateAvailableTitle(info.version)),
+        installBtn,
+    );
+}
+
+function versionRow(snapshot: AppSnapshot_Serialize, t: UiDictionary): HTMLElement {
+    const checkBtn = h(
+        "button",
+        "check-updates-btn",
+        checkingUpdates ? t.updateChecking : t.updateCheckBtn,
+    );
+    checkBtn.type = "button";
+    checkBtn.disabled = checkingUpdates || installingUpdate;
+    checkBtn.dataset.focusKey = "checkUpdates";
+    checkBtn.addEventListener("click", () => {
+        if (checkingUpdates) return;
+        checkingUpdates = true;
+        updateCheckNote = null;
+        errorBanner = null;
+        render();
+        void commands
+            .checkForUpdates()
+            .then((found) => {
+                checkingUpdates = false;
+                if (!found) {
+                    updateCheckNote = t.updateUpToDate;
+                }
+                render();
+            })
+            .catch((err) => {
+                checkingUpdates = false;
+                const msg = err instanceof Error ? err.message : String(err);
+                errorBanner = `${t.updateErrorPrefix}: ${msg}`;
+                render();
+            });
+    });
+
+    const meta = h("div", "version-meta", h("span", "version-tag", `v${snapshot.appVersion}`));
+    if (updateCheckNote && !snapshot.updateAvailable) {
+        meta.append(h("span", "version-note", updateCheckNote));
+    }
+    return h("div", "version-row", meta, checkBtn);
+}
+
 function settingsPanel(snapshot: AppSnapshot_Serialize, t: UiDictionary): HTMLElement {
     return h(
         "div",
@@ -263,6 +336,7 @@ function settingsPanel(snapshot: AppSnapshot_Serialize, t: UiDictionary): HTMLEl
             (enabled) => toggleSetting(() => commands.setClaudeHooks(enabled), t),
         ),
         placementSelector(snapshot, t),
+        versionRow(snapshot, t),
     );
 }
 
@@ -346,6 +420,7 @@ function render(): void {
         children.push(alertBox);
     }
     if (settingsOpen) children.push(settingsPanel(current, t));
+    if (current.updateAvailable) children.push(updateBannerSection(current.updateAvailable, t));
     if (current.providers.length === 0) {
         children.push(emptyStateSection(t));
     } else {

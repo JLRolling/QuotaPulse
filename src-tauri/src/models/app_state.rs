@@ -10,16 +10,28 @@ use crate::config::settings::AppSettings;
 use crate::models::provider::ProviderSnapshot;
 use crate::models::theme::ThemeTokens;
 
+/// Available newer release metadata fetched from GitHub Releases.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateInfo {
+    pub version: String,
+    pub download_url: String,
+    pub release_url: String,
+    pub is_installer: bool,
+}
+
 /// Complete state payload pushed to both `pill` and `flyout` windows.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Type, Event)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSnapshot {
+    pub app_version: String,
     pub detected_count: u32,
     pub providers: Vec<ProviderSnapshot>,
     pub updated_unix_ms: f64,
     pub settings: AppSettings,
     pub theme: ThemeTokens,
     pub locale: String,
+    pub update_available: Option<UpdateInfo>,
 }
 
 /// Thread-safe shared backend state managed by Tauri.

@@ -2,6 +2,7 @@ pub mod autostart;
 pub mod fs_probe;
 pub mod provider_logos;
 pub mod providers;
+pub mod updater;
 pub mod win_locale;
 pub mod win_single_instance;
 pub mod win_taskbar;

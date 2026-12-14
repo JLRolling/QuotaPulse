@@ -1,0 +1,156 @@
+use serde::Deserialize;
+
+use crate::models::app_state::UpdateInfo;
+
+const ALLOWED_RELEASE_URL_PREFIX: &str = "https://github.com/JLRolling/QuotaPulse/";
+const SETUP_ASSET_NAME: &str = "QuotaPulse-windows-x64-setup.exe";
+const PORTABLE_ASSET_NAME: &str = "QuotaPulse-windows-x64-portable.exe";
+
+#[derive(Debug, Deserialize)]
+struct GithubReleasePayload {
+    tag_name: Option<String>,
+    html_url: Option<String>,
+    #[serde(default)]
+    draft: bool,
+    #[serde(default)]
+    prerelease: bool,
+    #[serde(default)]
+    assets: Vec<GithubReleaseAsset>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GithubReleaseAsset {
+    name: String,
+    browser_download_url: String,
+}
+
+/// Parses `MAJOR.MINOR.PATCH` semver strings with optional `v` prefix and `-pre` suffix.
+pub fn parse_semver(raw: &str) -> Option<(u64, u64, u64)> {
+    let trimmed = raw.trim().trim_start_matches(['v', 'V']);
+    let core = trimmed.split(['-', '+']).next()?;
+    let mut parts = core.split('.');
+    let major = parts.next()?.parse::<u64>().ok()?;
+    let minor = parts.next()?.parse::<u64>().ok()?;
+    let patch = parts.next().unwrap_or("0").parse::<u64>().ok()?;
+    Some((major, minor, patch))
+}
+
+/// Returns `true` when `candidate` is strictly newer than `current`.
+pub fn is_newer_version(current: &str, candidate: &str) -> bool {
+    match (parse_semver(current), parse_semver(candidate)) {
+        (Some(cur), Some(cand)) => cand > cur,
+        _ => false,
+    }
+}
+
+/// Validates that release/download URLs belong strictly to the canonical GitHub repository.
+pub fn is_trusted_release_url(url: &str) -> bool {
+    url.starts_with(ALLOWED_RELEASE_URL_PREFIX)
+}
+
+/// Parses GitHub `/releases/latest` JSON and returns `UpdateInfo` when a newer verified asset exists.
+pub fn parse_github_release(
+    raw_json: &str,
+    current_version: &str,
+    prefer_installer: bool,
+) -> Option<UpdateInfo> {
+    let release: GithubReleasePayload = serde_json::from_str(raw_json).ok()?;
+    if release.draft || release.prerelease {
+        return None;
+    }
+
+    let tag = release.tag_name?;
+    if !is_newer_version(current_version, &tag) {
+        return None;
+    }
+
+    let release_url = release
+        .html_url
+        .filter(|u| is_trusted_release_url(u))
+        .unwrap_or_else(|| format!("{ALLOWED_RELEASE_URL_PREFIX}releases"));
+
+    let setup_asset = release
+        .assets
+        .iter()
+        .find(|a| a.name == SETUP_ASSET_NAME || a.name.ends_with("-setup.exe"));
+    let portable_asset = release
+        .assets
+        .iter()
+        .find(|a| a.name == PORTABLE_ASSET_NAME || a.name.ends_with("-portable.exe"));
+
+    let (asset, is_installer) = if prefer_installer {
+        setup_asset
+            .map(|a| (a, true))
+            .or_else(|| portable_asset.map(|a| (a, false)))?
+    } else {
+        portable_asset
+            .map(|a| (a, false))
+            .or_else(|| setup_asset.map(|a| (a, true)))?
+    };
+
+    if !is_trusted_release_url(&asset.browser_download_url) {
+        return None;
+    }
+
+    Some(UpdateInfo {
+        version: tag.trim_start_matches(['v', 'V']).to_string(),
+        download_url: asset.browser_download_url.clone(),
+        release_url,
+        is_installer,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compares_semantic_versions_correctly() {
+        assert!(is_newer_version("0.1.0", "v0.2.0"));
+        assert!(is_newer_version("0.2.0", "0.2.1"));
+        assert!(!is_newer_version("0.2.0", "v0.2.0"));
+        assert!(!is_newer_version("0.2.0", "0.1.9"));
+    }
+
+    #[test]
+    fn selects_trusted_nsis_or_portable_asset_from_github_release() {
+        let payload = r#"{
+            "tag_name": "v0.3.0",
+            "html_url": "https://github.com/JLRolling/QuotaPulse/releases/tag/v0.3.0",
+            "draft": false,
+            "prerelease": false,
+            "assets": [
+                {
+                    "name": "QuotaPulse-windows-x64-setup.exe",
+                    "browser_download_url": "https://github.com/JLRolling/QuotaPulse/releases/download/v0.3.0/QuotaPulse-windows-x64-setup.exe"
+                },
+                {
+                    "name": "QuotaPulse-windows-x64-portable.exe",
+                    "browser_download_url": "https://github.com/JLRolling/QuotaPulse/releases/download/v0.3.0/QuotaPulse-windows-x64-portable.exe"
+                }
+            ]
+        }"#;
+
+        let setup = parse_github_release(payload, "0.2.0", true).expect("update expected");
+        assert_eq!(setup.version, "0.3.0");
+        assert!(setup.is_installer);
+
+        let portable = parse_github_release(payload, "0.2.0", false).expect("portable expected");
+        assert!(!portable.is_installer);
+        assert!(portable.download_url.ends_with("-portable.exe"));
+    }
+
+    #[test]
+    fn rejects_untrusted_download_origins() {
+        let evil = r#"{
+            "tag_name": "v9.9.9",
+            "assets": [
+                {
+                    "name": "QuotaPulse-windows-x64-setup.exe",
+                    "browser_download_url": "https://evil.example.com/payload.exe"
+                }
+            ]
+        }"#;
+        assert!(parse_github_release(evil, "0.2.0", true).is_none());
+    }
+}

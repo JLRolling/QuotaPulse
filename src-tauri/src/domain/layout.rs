@@ -191,6 +191,7 @@ pub fn compute_flyout_rect_for_strip(
     provider_count: usize,
     total_windows_count: usize,
     settings_open: bool,
+    has_update_banner: bool,
 ) -> PixelRect {
     let scale = geom.scale.max(0.5);
     let width = (FLYOUT_WIDTH_PX * scale).round() as i32;
@@ -200,8 +201,9 @@ pub fn compute_flyout_rect_for_strip(
         (provider_count as f64 * FLYOUT_PROVIDER_HEADER_PX)
             + (total_windows_count as f64 * FLYOUT_WINDOW_ROW_PX)
     };
-    let settings_extra = if settings_open { 154.0 } else { 0.0 };
-    let logical_height = FLYOUT_BASE_HEIGHT_PX + body_height + settings_extra;
+    let settings_extra = if settings_open { 186.0 } else { 0.0 };
+    let update_extra = if has_update_banner { 40.0 } else { 0.0 };
+    let logical_height = FLYOUT_BASE_HEIGHT_PX + body_height + settings_extra + update_extra;
     let height = (logical_height * scale).round() as i32;
     let gap = (FLYOUT_GAP_ABOVE_TASKBAR_PX * scale).round() as i32;
     let edge_pad = (8.0 * scale).round() as i32;
@@ -392,7 +394,10 @@ mod tests {
         assert!(auto_left.x + auto_left.width <= 1700);
         assert!(auto_left.x >= 1500);
         let flyout_right =
-            compute_flyout_rect_for_strip(&left_aligned_bottom, auto_left, 2, 4, false);
+            compute_flyout_rect_for_strip(&left_aligned_bottom, auto_left, 2, 4, false, false);
+        let flyout_with_banner =
+            compute_flyout_rect_for_strip(&left_aligned_bottom, auto_left, 2, 4, false, true);
+        assert_eq!(flyout_with_banner.height - flyout_right.height, 40);
         assert_eq!(
             flyout_right.x + flyout_right.width,
             auto_left.x + auto_left.width
@@ -414,7 +419,7 @@ mod tests {
             scale: 1.0,
         };
         let top_strip = compute_strip_local_rect(&top_bar, 2, TaskbarPlacement::Auto);
-        let top_flyout = compute_flyout_rect_for_strip(&top_bar, top_strip, 2, 4, false);
+        let top_flyout = compute_flyout_rect_for_strip(&top_bar, top_strip, 2, 4, false, false);
         assert!(top_flyout.y > 48);
 
         let left_edge_bar = TaskbarGeometry {
@@ -439,7 +444,8 @@ mod tests {
         let vert_strip = compute_strip_local_rect(&left_edge_bar, 2, TaskbarPlacement::Auto);
         assert!(vert_strip.width <= 56);
         assert!(vert_strip.y + vert_strip.height <= 900);
-        let vert_flyout = compute_flyout_rect_for_strip(&left_edge_bar, vert_strip, 2, 4, false);
+        let vert_flyout =
+            compute_flyout_rect_for_strip(&left_edge_bar, vert_strip, 2, 4, false, false);
         assert!(vert_flyout.x > 56);
         assert!(vert_flyout.y >= 8);
     }

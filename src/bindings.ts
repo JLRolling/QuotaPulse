@@ -16,6 +16,8 @@ export const commands = {
 	setAutostart: (enabled: boolean, options?: InvokeOptions) => __TAURI_INVOKE<AppSnapshot_Serialize>("set_autostart", { enabled }, options),
 	setClaudeHooks: (enabled: boolean, options?: InvokeOptions) => __TAURI_INVOKE<AppSnapshot_Serialize>("set_claude_hooks", { enabled }, options),
 	setTaskbarPlacement: (placement: TaskbarPlacement, options?: InvokeOptions) => __TAURI_INVOKE<AppSnapshot_Serialize>("set_taskbar_placement", { placement }, options),
+	checkForUpdates: (options?: InvokeOptions) => __TAURI_INVOKE<UpdateInfo | null>("check_for_updates", undefined, options),
+	installUpdate: (options?: InvokeOptions) => __TAURI_INVOKE<null>("install_update", undefined, options),
 };
 
 /** Events */
@@ -88,22 +90,26 @@ export type AppSnapshot = AppSnapshot_Serialize | AppSnapshot_Deserialize;
 
 /**  Complete state payload pushed to both `pill` and `flyout` windows. */
 export type AppSnapshot_Deserialize = {
+	appVersion: string,
 	detectedCount: number,
 	providers: ProviderSnapshot_Deserialize[],
 	updatedUnixMs: number | null,
 	settings: AppSettings_Deserialize,
 	theme: ThemeTokens,
 	locale: string,
+	updateAvailable?: UpdateInfo | null,
 };
 
 /**  Complete state payload pushed to both `pill` and `flyout` windows. */
 export type AppSnapshot_Serialize = {
+	appVersion: string,
 	detectedCount: number,
 	providers: ProviderSnapshot_Serialize[],
 	updatedUnixMs: number | null,
 	settings: AppSettings_Serialize,
 	theme: ThemeTokens,
 	locale: string,
+	updateAvailable: UpdateInfo | null,
 };
 
 /**  Supported AI tools that QuotaPulse can auto-detect on Windows. */
@@ -172,6 +178,14 @@ export type ThemeTokens = {
 	borderColor: string,
 	textPrimary: string,
 	textMuted: string,
+};
+
+/**  Available newer release metadata fetched from GitHub Releases. */
+export type UpdateInfo = {
+	version: string,
+	downloadUrl: string,
+	releaseUrl: string,
+	isInstaller: boolean,
 };
 
 /**  Time-window category used to differentiate 5h rolling vs 7d weekly bars. */

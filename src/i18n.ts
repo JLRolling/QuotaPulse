@@ -27,6 +27,13 @@ export interface UiDictionary {
     progressAria: (label: string, percentText: string) => string;
     windowLabel: (raw: string) => string;
     resetLabel: (raw: string) => string;
+    updateAvailableTitle: (version: string) => string;
+    updateInstallBtn: string;
+    updateInstalling: string;
+    updateCheckBtn: string;
+    updateChecking: string;
+    updateUpToDate: string;
+    updateErrorPrefix: string;
 }
 
 const WEEKDAY_PL: Record<string, string> = {
@@ -73,6 +80,13 @@ const EN_DICT: UiDictionary = {
     progressAria: (label, percentText) => `${label}: ${percentText}`,
     windowLabel: (raw) => raw,
     resetLabel: (raw) => raw,
+    updateAvailableTitle: (version) => `Update v${version} ready`,
+    updateInstallBtn: "Update",
+    updateInstalling: "Installing...",
+    updateCheckBtn: "Check updates",
+    updateChecking: "Checking...",
+    updateUpToDate: "Up to date",
+    updateErrorPrefix: "Update failed",
 };
 
 const PL_DICT: UiDictionary = {
@@ -121,6 +135,13 @@ const PL_DICT: UiDictionary = {
             (day) => WEEKDAY_PL[day] ?? day,
         );
     },
+    updateAvailableTitle: (version) => `Aktualizacja v${version}`,
+    updateInstallBtn: "Aktualizuj",
+    updateInstalling: "Instalacja...",
+    updateCheckBtn: "Sprawdź aktualizacje",
+    updateChecking: "Sprawdzanie...",
+    updateUpToDate: "Aktualna wersja",
+    updateErrorPrefix: "Błąd aktualizacji",
 };
 
 export function resolveLocale(backendLocale?: string | null): UiLocale {
