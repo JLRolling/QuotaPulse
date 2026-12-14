@@ -8,7 +8,7 @@
 </h1>
 
 <p align="center">
-  <strong>Minimalist Clear Glass Windows 11 taskbar monitor for Claude Code, Antigravity, Gemini CLI, Codex CLI &amp; Cursor quotas and agent attention.</strong>
+  <strong>Minimalist Clear Glass Windows 11 taskbar monitor for Claude Code, Antigravity, Gemini CLI, Codex CLI, Cursor &amp; Ollama quotas and agent attention.</strong>
 </p>
 
 <p align="center">
@@ -23,12 +23,13 @@
   <picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/icons/antigravity-light.svg" /><source media="(prefers-color-scheme: light)" srcset="docs/images/icons/antigravity-dark.svg" /><img src="docs/images/icons/antigravity-light.svg" width="16" height="16" align="absmiddle" alt="Antigravity" /></picture>&nbsp;<strong>Antigravity</strong> &nbsp;&middot;&nbsp;
   <picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/icons/codex-light.svg" /><source media="(prefers-color-scheme: light)" srcset="docs/images/icons/codex-dark.svg" /><img src="docs/images/icons/codex-light.svg" width="16" height="16" align="absmiddle" alt="Codex CLI" /></picture>&nbsp;<strong>Codex CLI</strong> &nbsp;&middot;&nbsp;
   <picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/icons/gemini-light.svg" /><source media="(prefers-color-scheme: light)" srcset="docs/images/icons/gemini-dark.svg" /><img src="docs/images/icons/gemini-light.svg" width="16" height="16" align="absmiddle" alt="Gemini CLI" /></picture>&nbsp;<strong>Gemini CLI</strong> &nbsp;&middot;&nbsp;
-  <picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/icons/cursor-light.svg" /><source media="(prefers-color-scheme: light)" srcset="docs/images/icons/cursor-dark.svg" /><img src="docs/images/icons/cursor-light.svg" width="16" height="16" align="absmiddle" alt="Cursor" /></picture>&nbsp;<strong>Cursor</strong>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/icons/cursor-light.svg" /><source media="(prefers-color-scheme: light)" srcset="docs/images/icons/cursor-dark.svg" /><img src="docs/images/icons/cursor-light.svg" width="16" height="16" align="absmiddle" alt="Cursor" /></picture>&nbsp;<strong>Cursor</strong> &nbsp;&middot;&nbsp;
+  <picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/icons/ollama-light.svg" /><source media="(prefers-color-scheme: light)" srcset="docs/images/icons/ollama-dark.svg" /><img src="docs/images/icons/ollama-light.svg" width="16" height="16" align="absmiddle" alt="Ollama" /></picture>&nbsp;<strong>Ollama</strong>
 </p>
 
 ---
 
-**QuotaPulse** is a lightweight (~5.5 MB), local-first Windows 11 taskbar utility built with **Rust**, **Tauri v2**, and native **Win32 `GdiPlus` + DWM Clear Glass**. Instead of cluttered dashboards filled with billing tables and token graphs, QuotaPulse places only two calm metrics per installed AI coding tool directly inside your Windows taskbar: the **5-hour rolling percentage**, stacked **`5h` + `7d` weekly progress bars**, and a live **agent attention badge** (`Working` / `Needs input`).
+**QuotaPulse** is a lightweight (~5.5 MB), local-first Windows 11 taskbar utility built with **Rust**, **Tauri v2**, and native **Win32 `GdiPlus` + DWM Clear Glass**. Instead of cluttered dashboards filled with billing tables and token graphs, QuotaPulse places only calm, glanceable signals per installed AI tool directly inside your Windows taskbar: **5-hour rolling percentage**, stacked **`5h` + `7d` weekly progress bars**, compact **Activity-Only** slots for local runtimes without quota windows, threshold alerts (`80%` warning / `100%` exhausted), and a live **agent attention badge** (`Working` / `Needs input`).
 
 ---
 
@@ -56,21 +57,23 @@
 | :--- | :--- | :--- | :--- |
 | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/icons/claude-light.svg" /><source media="(prefers-color-scheme: light)" srcset="docs/images/icons/claude-dark.svg" /><img src="docs/images/icons/claude-light.svg" width="16" height="16" align="absmiddle" alt="Claude Code" /></picture>&nbsp;**Claude Code** | `claude.exe`, `claude.cmd`, `~/.claude`, `CLAUDE_CONFIG_DIR` | OAuth `/api/oauth/usage` + persistent cache (`5h`, `7d Weekly`) + `statusline` hook | Process/node detection, session mtime, BOM-safe hooks (`Needs input`, `Working`) |
 | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/icons/antigravity-light.svg" /><source media="(prefers-color-scheme: light)" srcset="docs/images/icons/antigravity-dark.svg" /><img src="docs/images/icons/antigravity-light.svg" width="16" height="16" align="absmiddle" alt="Antigravity" /></picture>&nbsp;**Antigravity** | `agy.exe`, `~/.gemini/antigravity`, LocalAppData | Local daemon RPC (`Gemini 5h`, `Gemini 7d`, `Partner 7d`) + CLI fallback | Live daemon activity & brain approval status (`Working`, `Needs input`) |
-| <picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/icons/gemini-light.svg" /><source media="(prefers-color-scheme: light)" srcset="docs/images/icons/gemini-dark.svg" /><img src="docs/images/icons/gemini-light.svg" width="16" height="16" align="absmiddle" alt="Gemini" /></picture>&nbsp;**Gemini Desktop / CLI** | `Gemini.exe` (`%LOCALAPPDATA%\Google\Gemini`), `%APPDATA%\gemini`, `gemini.exe` | Local activity / cached telemetry (`--` when no % API) | Running app/CLI + `~/.gemini/tmp` &amp; `%APPDATA%\gemini` mtime |
-| <picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/icons/codex-light.svg" /><source media="(prefers-color-scheme: light)" srcset="docs/images/icons/codex-dark.svg" /><img src="docs/images/icons/codex-light.svg" width="16" height="16" align="absmiddle" alt="Codex CLI" /></picture>&nbsp;**Codex CLI** | `codex.exe` / `codex.cmd`, `~/.codex` | Local activity / fallback telemetry | Process & `~/.codex` activity tracking |
-| <picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/icons/cursor-light.svg" /><source media="(prefers-color-scheme: light)" srcset="docs/images/icons/cursor-dark.svg" /><img src="docs/images/icons/cursor-light.svg" width="16" height="16" align="absmiddle" alt="Cursor" /></picture>&nbsp;**Cursor** | `Cursor.exe`, `%APPDATA%\Cursor` | Read-only SQLite `state.vscdb` + workspace activity | Running IDE + workspace mtime tracking |
+| <picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/icons/gemini-light.svg" /><source media="(prefers-color-scheme: light)" srcset="docs/images/icons/gemini-dark.svg" /><img src="docs/images/icons/gemini-light.svg" width="16" height="16" align="absmiddle" alt="Gemini" /></picture>&nbsp;**Gemini Desktop / CLI** | `Gemini.exe` (`%LOCALAPPDATA%\Google\Gemini`), `%APPDATA%\gemini`, `gemini.exe` | Activity-Only compact mode (or cached telemetry when present) | Running app/CLI + `~/.gemini/tmp` &amp; `%APPDATA%\gemini` mtime |
+| <picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/icons/codex-light.svg" /><source media="(prefers-color-scheme: light)" srcset="docs/images/icons/codex-dark.svg" /><img src="docs/images/icons/codex-light.svg" width="16" height="16" align="absmiddle" alt="Codex CLI" /></picture>&nbsp;**Codex CLI** | `codex.exe` / `codex.cmd`, `~/.codex` | Live `rate_limits` parsed from `~/.codex/sessions/**/rollout-*.jsonl` + disk cache | Process & `~/.codex` session activity tracking |
+| <picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/icons/cursor-light.svg" /><source media="(prefers-color-scheme: light)" srcset="docs/images/icons/cursor-dark.svg" /><img src="docs/images/icons/cursor-light.svg" width="16" height="16" align="absmiddle" alt="Cursor" /></picture>&nbsp;**Cursor** | `Cursor.exe`, `%APPDATA%\Cursor` | Activity-Only compact mode (or cached telemetry when present) | Running IDE + `%APPDATA%\Cursor\User\workspaceStorage` mtime |
+| <picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/icons/ollama-light.svg" /><source media="(prefers-color-scheme: light)" srcset="docs/images/icons/ollama-dark.svg" /><img src="docs/images/icons/ollama-light.svg" width="16" height="16" align="absmiddle" alt="Ollama" /></picture>&nbsp;**Ollama** | `ollama.exe`, `ollama app.exe`, `%LOCALAPPDATA%\Ollama` | Activity-Only mode showing loaded model &amp; VRAM via loopback `/api/ps` | `expires_at` delta + `%LOCALAPPDATA%\Ollama\server.log` (`20s` TTL) |
 
 ---
 
 ## Key Features
 
-* **True Clear Glass & Windows 11 Theme Sync:** Uses DWM blur-behind + rounded corners without heavy Acrylic luminosity veils, Fluent cursor spotlight hover highlights, and automatically inherits **Light/Dark** polarity (`SystemUsesLightTheme` + `UISettings`), **System Accent Color**, and **OS display language detection** (`English` & `Polish`, with fallback to English).
+* **True Clear Glass & Windows 11 Theme Sync:** Uses DWM blur-behind + rounded corners without heavy Acrylic luminosity veils, Fluent cursor spotlight hover highlights, and automatically inherits **Light/Dark** polarity (`SystemUsesLightTheme` + `UISettings`), **System Accent Color**, and **OS display language detection** (`English` & `Polish`, via `Intl` + localized dictionaries).
+* **Compact Activity-Only Mode & Threshold Alerts (`80%` / `100%`):** Providers without percentage quota windows (such as **Ollama**, **Gemini Desktop/CLI**, or **Cursor**) render as compact `32px` taskbar icon slots and clean `.provider-activity` cards without empty `--` bars. Quota providers highlight `>=80%` usage with an amber warning pulse and `100%` exhaustion with coral-red bars, a pulsing icon halo, and an `Exhausted` / `Wyczerpany` badge.
 * **All 4 Taskbar Edges & Alignment Modes:** Embedded natively via `SetParent` (`Shell_TrayWnd`) with zero background box, supporting **Bottom**, **Top**, **Left**, and **Right** taskbars. Automatically detects **Centered** vs **Left-aligned** Windows 11 taskbar icons (`TaskbarAl`) and `TrayNotifyWnd` bounds, or lets you pin **Auto / Left / Near tray** in Settings.
 * **Click-to-Focus or Launch Any AI Tool:** Click any detected provider row inside the flyout to bring its running window to focus—or automatically launch it (GUI app or Windows Terminal CLI session) if it isn't open yet.
 * **Single-Instance Win32 Guard & Explorer Recovery:** Enforced via a per-session Win32 mutex; launching a second time toggles the active flyout cleanly, and the strip self-recovers after Windows Explorer restarts.
 * **Interactive NSIS Installer & Portable Binary:** Choose per-user (`%LOCALAPPDATA%`) or all-users (`Program Files`) mode, custom install directory, Start Menu folder, and Desktop shortcut—or run the standalone portable `.exe` with zero setup.
 * **Automatic Background Updates & SHA-256 Verification:** Checks [GitHub Releases](https://github.com/JLRolling/QuotaPulse/releases) every 6 hours, verifies PE + SHA-256 release digests, silently auto-updates & relaunches Portable and Per-User installs (`/P /R /UPDATE`), and pre-stages Per-Machine (`Program Files`) updates for 1-click UAC confirmation.
-* **100% Local-First & Read-Only:** Never collects telemetry. External databases (`Cursor`) are opened read-only; optional Claude Code hooks preserve an atomic `.quotapulse.bak` backup and clean up on disable.
+* **100% Local-First & Read-Only:** Never collects telemetry. Local adapters inspect only loopback endpoints (`127.0.0.1`/`localhost`/`::1` for Ollama `/api/ps`) and read-only session logs; optional Claude Code hooks preserve an atomic `.quotapulse.bak` backup and clean up on disable.
 
 ---
 
@@ -78,7 +81,7 @@
 
 | Platform | Target Integration | Status |
 | :--- | :--- | :--- |
-| **Windows 11 x64** | Native `Shell_TrayWnd` Clear Glass strip + DWM blur-behind flyout + NSIS/Portable | **Released (`v0.2.6`)** |
+| **Windows 11 x64** | Native `Shell_TrayWnd` Clear Glass strip + DWM blur-behind flyout + NSIS/Portable | **Released (`v0.3.0`)** |
 | **Linux (Wayland & X11)** | StatusNotifierItem / AppIndicator tray strip + GTK/Layer-Shell transparent flyout + `.AppImage` / `.deb` | **In Development** |
 | **macOS (Apple Silicon & Intel)** | Native Menu Bar (`NSStatusItem`) + Clear Glass Popover (`NSVisualEffectView`) + `.dmg` | **Planned** |
 
@@ -121,11 +124,14 @@ QuotaPulse follows a strict 4-layer modular design with compile-time Rust-to-Typ
 ```text
 src-tauri/src/
 ├── config/      # Constants & atomic JSON settings (%LOCALAPPDATA%\QuotaPulse)
-├── models/      # ProviderSnapshot, QuotaWindow, ThemeTokens, AppSnapshot
-├── domain/      # OS-free logic: detection, parsers, semver updater, attention FSM, 4-edge layout math
-├── io/          # Win32 Shell_TrayWnd strip, embedded vector logos, DWM glass, singleton mutex, locale, adapters
+├── models/      # ProviderSnapshot, DisplayMode, QuotaWindow, ThemeTokens, AppSnapshot
+├── domain/      # OS-free logic: detection, parsers, Ollama loopback/PS, quota thresholds, layout math, semver updater
+├── io/          # Win32 Shell_TrayWnd strip (GdiPlus cache), vector logos, DWM glass, singleton mutex, locale, adapters
 └── ipc/         # Tauri v2 typed commands & live snapshot/theme events
-src/             # Zero-dependency TypeScript UI + Clear Glass CSS + embedded SVG brand paths + multilingual i18n
+src/
+├── flyout/      # Modular flyout renderer, sections (Quota + Activity-Only), pointer spotlight, state
+├── locales/     # Dictionary packs (en.ts, pl.ts) + Intl time formatting
+└── styles/      # Clear Glass CSS + threshold warning/exhausted pulse styles
 ```
 
 ---
@@ -139,7 +145,7 @@ Full meters render token charts, cost breakdowns, and multi-window dashboards. Q
 Yes. QuotaPulse detects your Windows OS display language (`GetUserDefaultUILanguage`) for English and Polish (falling back to English), and additional language packs are welcome via [CONTRIBUTING.md](CONTRIBUTING.md). The NSIS installer (`installMode: "both"`) also matches your OS display language and lets you select per-user vs. system-wide install, custom target directory, Start Menu folder, and Desktop shortcut.
 
 **Is an internet connection required?**
-Local quota/activity monitoring for Antigravity, Cursor, Codex CLI, and Gemini CLI runs purely on localhost/disk. Claude Code queries Anthropic's OAuth usage endpoint (`claude-code` User-Agent) with resilient local disk caching (`%LOCALAPPDATA%\QuotaPulse\events\claude_oauth_cache.json`).
+Local quota/activity monitoring for Antigravity, Ollama (`/api/ps` loopback-only), Codex CLI (`rollout-*.jsonl`), Cursor, and Gemini CLI runs purely on localhost/disk. Claude Code queries Anthropic's OAuth usage endpoint (`claude-code` User-Agent) with resilient local disk caching (`%LOCALAPPDATA%\QuotaPulse\events\claude_oauth_cache.json`).
 
 ---
 

@@ -1,7 +1,7 @@
 {
   "name": "quotapulse",
   "private": true,
-  "version": "0.2.7-dev",
+  "version": "0.3.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
