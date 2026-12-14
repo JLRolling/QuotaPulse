@@ -80,8 +80,8 @@
 
 | Platform | Target Integration | Status |
 | :--- | :--- | :--- |
-| **Windows 11 x64** | Native `Shell_TrayWnd` Clear Glass strip + DWM blur-behind flyout + NSIS/Portable | **Released (`v0.4.1`)** |
-| **Linux (Wayland & X11)** | Floating Clear Glass strip (`strip`) + `linux-ksni` tray + Waybar JSON (`--waybar`) + Clear Glass flyout + `.AppImage` / `.deb` | **Released (`v0.4.1`)** |
+| **Windows 11 x64** | Native `Shell_TrayWnd` Clear Glass strip + DWM blur-behind flyout + NSIS/Portable | **Released (`v0.4.2`)** |
+| **Linux (Wayland & X11)** | Floating Clear Glass strip (`strip`) + `linux-ksni` tray + Waybar JSON (`--waybar`) + Clear Glass flyout + `.AppImage` / `.deb` | **Released (`v0.4.2`)** |
 | **macOS (Apple Silicon & Intel)** | Native Menu Bar (`NSStatusItem`) + Clear Glass Popover (`NSVisualEffectView`) + `.dmg` | **Planned** |
 
 ---

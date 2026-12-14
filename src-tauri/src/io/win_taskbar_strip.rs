@@ -50,17 +50,19 @@ use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_R
 use windows::Win32::System::Threading::GetCurrentThreadId;
 #[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, GetParent, IsWindow, KillTimer,
-    LoadCursorW, PostMessageW, PostThreadMessageW, RegisterClassExW, SetParent, SetTimer,
-    SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage, UnregisterClassW,
-    UpdateLayeredWindow, GWL_STYLE, HWND_TOP, IDC_HAND, MSG, SWP_FRAMECHANGED, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE, ULW_ALPHA,
-    WM_APP, WM_LBUTTONUP, WM_TIMER, WNDCLASSEXW, WS_CHILD, WS_CLIPSIBLINGS, WS_EX_LAYERED,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowExW, GetMessageW,
+    GetParent, IsWindow, IsWindowVisible, KillTimer, LoadCursorW, PostMessageW, PostThreadMessageW,
+    RegisterClassExW, RegisterWindowMessageW, SetParent, SetTimer, SetWindowLongPtrW, SetWindowPos,
+    ShowWindow, TranslateMessage, UnregisterClassW, UpdateLayeredWindow, GWL_STYLE, HWND_TOP,
+    IDC_HAND, MSG, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+    SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE, ULW_ALPHA, WM_APP, WM_LBUTTONUP, WM_TIMER,
+    WNDCLASSEXW, WS_CHILD, WS_CLIPSIBLINGS, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_POPUP, WS_VISIBLE,
 };
 
 const WM_APP_RENDER: u32 = WM_APP + 1;
 const WM_APP_RECREATE: u32 = WM_APP + 3;
+const TASKBAR_WATCH_CLASS: &str = "QuotaPulse.Taskbar.Watch";
 const ANIM_TIMER_ID: usize = 2;
 const ANIM_FRAME_MS: u32 = 65;
 const ANIM_STEPS: u32 = 28;
@@ -81,7 +83,11 @@ pub struct StripCallbacks {
 }
 
 static STRIP_HWND: AtomicIsize = AtomicIsize::new(0);
+static ATTACHED_TRAY_HWND: AtomicIsize = AtomicIsize::new(0);
 static STRIP_THREAD_ID: AtomicU32 = AtomicU32::new(0);
+static WM_TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
+static LAST_BRIDGE_PRESENT: AtomicBool = AtomicBool::new(false);
+static LAST_RECREATE_EPOCH_MS: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
 static ANIM_ACTIVE: AtomicBool = AtomicBool::new(false);
 static ANIM_PHASE: AtomicU32 = AtomicU32::new(0);
 static LATEST_PAYLOAD: Mutex<Option<Arc<StripPayload>>> = Mutex::new(None);
@@ -617,6 +623,57 @@ fn should_skip_render<T: PartialEq>(
     !anim_tick && !any_working && last == Some(next)
 }
 
+/// Recreates the taskbar child strip when missing, reparented to a new `Shell_TrayWnd`,
+/// or when the Windows 11 XAML `DesktopWindowContentBridge` initializes after logon.
+fn should_recreate_strip(
+    strip_valid: bool,
+    attached_tray: isize,
+    current_tray: isize,
+    prev_bridge_present: bool,
+    current_bridge_present: bool,
+) -> bool {
+    if !strip_valid {
+        return true;
+    }
+    if attached_tray != 0 && current_tray != 0 && attached_tray != current_tray {
+        return true;
+    }
+    !prev_bridge_present && current_bridge_present
+}
+
+#[cfg(windows)]
+unsafe fn has_xaml_content_bridge(tray_hwnd: HWND) -> bool {
+    FindWindowExW(
+        Some(tray_hwnd),
+        None,
+        w!("Windows.UI.Composition.DesktopWindowContentBridge"),
+        PCWSTR::null(),
+    )
+    .is_ok()
+}
+
+#[cfg(windows)]
+unsafe fn is_taskbar_ready(tray_hwnd: HWND) -> bool {
+    IsWindowVisible(tray_hwnd).as_bool()
+        && FindWindowExW(Some(tray_hwnd), None, w!("TrayNotifyWnd"), PCWSTR::null()).is_ok()
+}
+
+#[cfg(windows)]
+fn request_strip_recreate(force: bool) {
+    let now_ms = chrono::Utc::now().timestamp_millis();
+    let prev = LAST_RECREATE_EPOCH_MS.load(Ordering::Acquire);
+    if now_ms - prev < 3_000 {
+        return;
+    }
+    LAST_RECREATE_EPOCH_MS.store(now_ms, Ordering::Release);
+    let tid = STRIP_THREAD_ID.load(Ordering::Acquire);
+    if tid != 0 {
+        unsafe {
+            let _ = PostThreadMessageW(tid, WM_APP_RECREATE, WPARAM(usize::from(force)), LPARAM(0));
+        }
+    }
+}
+
 #[cfg(windows)]
 unsafe fn render_layered_strip(hwnd: HWND, payload: &StripPayload, anim_tick: bool) {
     if payload.fullscreen {
@@ -642,8 +699,8 @@ unsafe fn render_layered_strip(hwnd: HWND, payload: &StripPayload, anim_tick: bo
     attach_to_tray(hwnd, target_parent);
 
     let taskbar_is_dark = read_taskbar_is_dark(payload.snapshot.theme.is_dark);
-    if !anim_tick && !any_animated {
-        let mut last_guard = LAST_RENDER_STATE.lock().unwrap_or_else(|e| e.into_inner());
+    let pending_cache_key = if !anim_tick && !any_animated {
+        let last_guard = LAST_RENDER_STATE.lock().unwrap_or_else(|e| e.into_inner());
         let next_key = (
             payload.snapshot.clone(),
             payload.rect,
@@ -653,8 +710,10 @@ unsafe fn render_layered_strip(hwnd: HWND, payload: &StripPayload, anim_tick: bo
         if should_skip_render(last_guard.as_ref(), &next_key, anim_tick, any_animated) {
             return;
         }
-        *last_guard = Some(next_key);
-    }
+        Some(next_key)
+    } else {
+        None
+    };
 
     let w = payload.rect.width.max(1);
     let h = payload.rect.height.max(1);
@@ -851,7 +910,7 @@ unsafe fn render_layered_strip(hwnd: HWND, payload: &StripPayload, anim_tick: bo
 
     let _ = GdiFlush();
     let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-    let _ = UpdateLayeredWindow(
+    let ulw_res = UpdateLayeredWindow(
         hwnd,
         None,
         None,
@@ -867,6 +926,15 @@ unsafe fn render_layered_strip(hwnd: HWND, payload: &StripPayload, anim_tick: bo
     let _ = DeleteObject(hbmp.into());
     let _ = DeleteDC(mem_dc);
     ReleaseDC(None, screen_dc);
+
+    if ulw_res.is_ok() {
+        if let Some(key) = pending_cache_key {
+            *LAST_RENDER_STATE.lock().unwrap_or_else(|e| e.into_inner()) = Some(key);
+        }
+    } else {
+        *LAST_RENDER_STATE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        request_strip_recreate(true);
+    }
 }
 
 #[cfg(windows)]
@@ -911,52 +979,100 @@ unsafe extern "system" fn strip_wnd_proc(
 }
 
 #[cfg(windows)]
+unsafe extern "system" fn taskbar_watch_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    let created_msg = WM_TASKBAR_CREATED.load(Ordering::Acquire);
+    if created_msg != 0 && msg == created_msg {
+        request_strip_recreate(true);
+        return LRESULT(0);
+    }
+    DefWindowProcW(hwnd, msg, wparam, lparam)
+}
+
+#[cfg(windows)]
+unsafe fn destroy_existing_strip() {
+    let prev_raw = STRIP_HWND.swap(0, Ordering::AcqRel);
+    if prev_raw != 0 {
+        let prev = HWND(prev_raw as *mut c_void);
+        if IsWindow(Some(prev)).as_bool() {
+            let _ = KillTimer(Some(prev), ANIM_TIMER_ID);
+            let _ = DestroyWindow(prev);
+        }
+    }
+    ATTACHED_TRAY_HWND.store(0, Ordering::Release);
+    ANIM_ACTIVE.store(false, Ordering::Release);
+    *LAST_RENDER_STATE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+#[cfg(windows)]
 unsafe fn create_and_attach_strip(
     hinstance: windows::Win32::Foundation::HINSTANCE,
 ) -> Option<HWND> {
     use std::ffi::OsStr;
     use std::os::windows::ffi::OsStrExt;
 
+    let (tray_hwnd, taskbar_rect, scale) = query_taskbar_info()?;
+    destroy_existing_strip();
+
+    let rect = compute_pill_local_rect(taskbar_rect.height, 1, scale);
     let class_name: Vec<u16> = OsStr::new(TASKBAR_STRIP_CLASS)
         .encode_wide()
         .chain(Some(0))
         .collect();
+    let child_style = WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS;
     let hwnd = CreateWindowExW(
-        WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+        WS_EX_LAYERED | WS_EX_NOACTIVATE,
         PCWSTR(class_name.as_ptr()),
         w!("QuotaPulse Strip"),
-        WS_POPUP,
-        10,
-        0,
-        160,
-        32,
-        None,
+        child_style,
+        rect.x,
+        rect.y,
+        rect.width,
+        rect.height,
+        Some(tray_hwnd),
         None,
         Some(hinstance),
         None,
     )
+    .or_else(|_| {
+        CreateWindowExW(
+            WS_EX_LAYERED | WS_EX_NOACTIVATE,
+            PCWSTR(class_name.as_ptr()),
+            w!("QuotaPulse Strip"),
+            WS_POPUP,
+            rect.x,
+            rect.y,
+            rect.width,
+            rect.height,
+            None,
+            None,
+            Some(hinstance),
+            None,
+        )
+    })
     .ok()?;
 
     if hwnd.0.is_null() {
         return None;
     }
 
-    if let Some((tray_hwnd, taskbar_rect, scale)) = query_taskbar_info() {
-        attach_to_tray(hwnd, tray_hwnd);
-        let rect = compute_pill_local_rect(taskbar_rect.height, 1, scale);
-        let _ = SetWindowPos(
-            hwnd,
-            Some(HWND_TOP),
-            rect.x,
-            rect.y,
-            rect.width,
-            rect.height,
-            SWP_NOACTIVATE | SWP_SHOWWINDOW,
-        );
-    }
+    attach_to_tray(hwnd, tray_hwnd);
+    let _ = SetWindowPos(
+        hwnd,
+        Some(HWND_TOP),
+        rect.x,
+        rect.y,
+        rect.width,
+        rect.height,
+        SWP_NOACTIVATE | SWP_SHOWWINDOW,
+    );
 
-    ANIM_ACTIVE.store(false, Ordering::Release);
-    *LAST_RENDER_STATE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    ATTACHED_TRAY_HWND.store(tray_hwnd.0 as isize, Ordering::Release);
+    LAST_BRIDGE_PRESENT.store(has_xaml_content_bridge(tray_hwnd), Ordering::Release);
     STRIP_HWND.store(hwnd.0 as isize, Ordering::Release);
     let _ = PostMessageW(Some(hwnd), WM_APP_RENDER, WPARAM(0), LPARAM(0));
     Some(hwnd)
@@ -975,6 +1091,10 @@ pub fn start_taskbar_strip(callbacks: StripCallbacks) {
 
     std::thread::spawn(|| unsafe {
         STRIP_THREAD_ID.store(GetCurrentThreadId(), Ordering::Release);
+        WM_TASKBAR_CREATED.store(
+            RegisterWindowMessageW(w!("TaskbarCreated")),
+            Ordering::Release,
+        );
 
         let mut gdip_token: usize = 0;
         let input = GdiplusStartupInput {
@@ -998,15 +1118,51 @@ pub fn start_taskbar_strip(callbacks: StripCallbacks) {
         };
         RegisterClassExW(&wc);
 
-        while create_and_attach_strip(hinstance.into()).is_none() {
+        let watch_class_name: Vec<u16> = OsStr::new(TASKBAR_WATCH_CLASS)
+            .encode_wide()
+            .chain(Some(0))
+            .collect();
+        let watch_wc = WNDCLASSEXW {
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            lpfnWndProc: Some(taskbar_watch_wnd_proc),
+            hInstance: hinstance.into(),
+            lpszClassName: PCWSTR(watch_class_name.as_ptr()),
+            ..Default::default()
+        };
+        RegisterClassExW(&watch_wc);
+        let watch_hwnd = CreateWindowExW(
+            WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+            PCWSTR(watch_class_name.as_ptr()),
+            w!("QuotaPulse Taskbar Watch"),
+            WS_POPUP,
+            0,
+            0,
+            0,
+            0,
+            None,
+            None,
+            Some(hinstance.into()),
+            None,
+        )
+        .ok();
+
+        for attempt in 0..12u32 {
+            let ready = query_taskbar_info()
+                .is_some_and(|(tray, _, _)| is_taskbar_ready(tray) || attempt >= 11);
+            if ready && create_and_attach_strip(hinstance.into()).is_some() {
+                break;
+            }
             std::thread::sleep(std::time::Duration::from_millis(500));
         }
 
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
             if msg.message == WM_APP_RECREATE {
+                let force = msg.wParam.0 != 0;
                 let current_raw = STRIP_HWND.load(Ordering::Acquire);
-                if current_raw == 0 || !IsWindow(Some(HWND(current_raw as *mut c_void))).as_bool() {
+                let valid =
+                    current_raw != 0 && IsWindow(Some(HWND(current_raw as *mut c_void))).as_bool();
+                if force || !valid {
                     let _ = create_and_attach_strip(hinstance.into());
                 }
                 continue;
@@ -1015,7 +1171,14 @@ pub fn start_taskbar_strip(callbacks: StripCallbacks) {
             DispatchMessageW(&msg);
         }
 
+        destroy_existing_strip();
+        if let Some(wh) = watch_hwnd {
+            if IsWindow(Some(wh)).as_bool() {
+                let _ = DestroyWindow(wh);
+            }
+        }
         release_cached_text();
+        let _ = UnregisterClassW(PCWSTR(watch_class_name.as_ptr()), Some(hinstance.into()));
         let _ = UnregisterClassW(PCWSTR(class_name.as_ptr()), Some(hinstance.into()));
         GdiplusShutdown(gdip_token);
     });
@@ -1059,18 +1222,24 @@ pub fn update_taskbar_strip(snapshot: &AppSnapshot, flyout_window: Option<&tauri
 
     let raw_hwnd = STRIP_HWND.load(Ordering::Acquire);
     unsafe {
-        if raw_hwnd != 0 && IsWindow(Some(HWND(raw_hwnd as *mut c_void))).as_bool() {
+        let strip_valid = raw_hwnd != 0 && IsWindow(Some(HWND(raw_hwnd as *mut c_void))).as_bool();
+        let bridge_present = has_xaml_content_bridge(tray_hwnd);
+        let needs_recreate = should_recreate_strip(
+            strip_valid,
+            ATTACHED_TRAY_HWND.load(Ordering::Acquire),
+            tray_hwnd.0 as isize,
+            LAST_BRIDGE_PRESENT.load(Ordering::Acquire),
+            bridge_present,
+        );
+        if needs_recreate {
+            request_strip_recreate(true);
+        } else {
             let _ = PostMessageW(
                 Some(HWND(raw_hwnd as *mut c_void)),
                 WM_APP_RENDER,
                 WPARAM(0),
                 LPARAM(0),
             );
-        } else {
-            let tid = STRIP_THREAD_ID.load(Ordering::Acquire);
-            if tid != 0 {
-                let _ = PostThreadMessageW(tid, WM_APP_RECREATE, WPARAM(0), LPARAM(0));
-            }
         }
     }
 }
@@ -1084,7 +1253,7 @@ pub fn update_taskbar_strip(
 
 #[cfg(test)]
 mod render_skip_tests {
-    use super::should_skip_render;
+    use super::{should_recreate_strip, should_skip_render};
 
     #[test]
     fn fullscreen_clear_forces_redraw_of_identical_frame() {
@@ -1104,7 +1273,17 @@ mod render_skip_tests {
     #[test]
     fn animation_ticks_and_working_state_never_skip() {
         let frame = (1u8, true);
+        assert!(!should_recreate_strip(true, 100, 100, true, true));
         assert!(!should_skip_render(Some(&frame), &frame, true, false));
         assert!(!should_skip_render(Some(&frame), &frame, false, true));
+    }
+
+    #[test]
+    fn recreates_strip_on_invalid_hwnd_tray_change_or_xaml_bridge_appearance() {
+        assert!(should_recreate_strip(false, 100, 100, true, true));
+        assert!(should_recreate_strip(true, 100, 200, true, true));
+        assert!(should_recreate_strip(true, 100, 100, false, true));
+        assert!(!should_recreate_strip(true, 100, 100, true, true));
+        assert!(!should_recreate_strip(true, 100, 100, false, false));
     }
 }
