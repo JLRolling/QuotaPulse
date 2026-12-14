@@ -2,7 +2,7 @@ use std::collections::HashSet;
 
 use crate::domain::attention::{evaluate_attention_state, AttentionSignals};
 use crate::domain::detector::DetectionRoots;
-use crate::domain::parser::build_local_activity_fallback;
+use crate::io::providers::cache::resolve_quota_with_cache;
 use crate::io::providers::{has_running_process, latest_mtime_secs, ProviderAdapter};
 use crate::models::provider::{ProviderId, ProviderSnapshot};
 
@@ -19,7 +19,13 @@ impl ProviderAdapter for CodexAdapter {
         running_procs: &HashSet<String>,
         now_unix_secs: i64,
     ) -> ProviderSnapshot {
-        let parsed = build_local_activity_fallback(ProviderId::CodexCli, "codex-local");
+        let parsed = resolve_quota_with_cache(
+            ProviderId::CodexCli,
+            "codex",
+            None,
+            "codex-local",
+            now_unix_secs,
+        );
         let last_activity_at = latest_mtime_secs(&roots.user_profile.join(".codex"), 3);
         let process_running = has_running_process(running_procs, &["codex.exe"]);
 

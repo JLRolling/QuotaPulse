@@ -40,7 +40,7 @@ function formatAge(updatedUnixMs: number | null, t: UiDictionary): string {
 
 function statusTag(provider: ProviderSnapshot_Serialize, t: UiDictionary): HTMLElement {
     const stale =
-        provider.dataSource === "claude-oauth-stale"
+        provider.dataSource.endsWith("-stale") || provider.dataSource.endsWith("-cached")
             ? h("span", "stale-badge", t.cachedBadge)
             : null;
     let statusNode: HTMLElement;

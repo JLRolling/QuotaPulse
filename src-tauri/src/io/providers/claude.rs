@@ -12,9 +12,8 @@ use crate::config::constants::WORKING_STATE_TTL_SECS;
 use crate::config::settings::app_data_dir;
 use crate::domain::attention::{evaluate_attention_state, AttentionSignals};
 use crate::domain::detector::DetectionRoots;
-use crate::domain::parser::{
-    build_local_activity_fallback, parse_claude_oauth_usage, parse_claude_statusline, ParsedQuota,
-};
+use crate::domain::parser::{parse_claude_oauth_usage, parse_claude_statusline, ParsedQuota};
+use crate::io::providers::cache::resolve_quota_with_cache;
 use crate::io::providers::{has_running_process, latest_mtime_secs, ProviderAdapter};
 use crate::models::provider::{ProviderId, ProviderSnapshot};
 
@@ -280,9 +279,15 @@ impl ProviderAdapter for ClaudeAdapter {
         running_procs: &HashSet<String>,
         now_unix_secs: i64,
     ) -> ProviderSnapshot {
-        let parsed = read_fresh_statusline(now_unix_secs)
-            .or_else(|| query_claude_oauth_usage_cached(roots, now_unix_secs))
-            .unwrap_or_else(|| build_local_activity_fallback(ProviderId::ClaudeCode, "local-logs"));
+        let live = read_fresh_statusline(now_unix_secs)
+            .or_else(|| query_claude_oauth_usage_cached(roots, now_unix_secs));
+        let parsed = resolve_quota_with_cache(
+            ProviderId::ClaudeCode,
+            "claude",
+            live,
+            "local-logs",
+            now_unix_secs,
+        );
 
         let (needs_at, stopped_at, working_at) = read_attention_event();
         let config_dir = claude_config_dir(roots);

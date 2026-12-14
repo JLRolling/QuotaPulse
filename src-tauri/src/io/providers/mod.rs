@@ -1,4 +1,5 @@
 pub mod antigravity;
+pub mod cache;
 pub mod claude;
 pub mod codex;
 pub mod cursor;

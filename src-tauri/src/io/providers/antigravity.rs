@@ -13,11 +13,9 @@ use serde::Deserialize;
 
 use crate::domain::attention::{evaluate_attention_state, AttentionSignals};
 use crate::domain::detector::{DetectionRoots, FsProbe};
-use crate::domain::parser::{
-    build_local_activity_fallback, parse_agy_usage_json, parse_antigravity_quota_summary,
-    ParsedQuota,
-};
+use crate::domain::parser::{parse_agy_usage_json, parse_antigravity_quota_summary, ParsedQuota};
 use crate::io::fs_probe::WindowsFsProbe;
+use crate::io::providers::cache::resolve_quota_with_cache;
 use crate::io::providers::{has_running_process, latest_mtime_secs, ProviderAdapter};
 use crate::models::provider::{ProviderId, ProviderSnapshot};
 
@@ -225,9 +223,14 @@ impl ProviderAdapter for AntigravityAdapter {
         running_procs: &HashSet<String>,
         now_unix_secs: i64,
     ) -> ProviderSnapshot {
-        let parsed = query_antigravity_usage_cached(roots, now_unix_secs).unwrap_or_else(|| {
-            build_local_activity_fallback(ProviderId::Antigravity, "antigravity-local")
-        });
+        let live = query_antigravity_usage_cached(roots, now_unix_secs);
+        let parsed = resolve_quota_with_cache(
+            ProviderId::Antigravity,
+            "antigravity",
+            live,
+            "antigravity-local",
+            now_unix_secs,
+        );
 
         let brain_dir = roots.user_profile.join(r".gemini\antigravity\brain");
         let last_activity_at = latest_mtime_secs(&brain_dir, 4);

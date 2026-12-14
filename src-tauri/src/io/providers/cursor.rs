@@ -4,7 +4,7 @@ use rusqlite::{Connection, OpenFlags};
 
 use crate::domain::attention::{evaluate_attention_state, AttentionSignals};
 use crate::domain::detector::DetectionRoots;
-use crate::domain::parser::build_local_activity_fallback;
+use crate::io::providers::cache::resolve_quota_with_cache;
 use crate::io::providers::{has_running_process, latest_mtime_secs, ProviderAdapter};
 use crate::models::provider::{ProviderId, ProviderSnapshot};
 
@@ -43,7 +43,8 @@ impl ProviderAdapter for CursorAdapter {
         } else {
             "cursor-local"
         };
-        let parsed = build_local_activity_fallback(ProviderId::Cursor, source);
+        let parsed =
+            resolve_quota_with_cache(ProviderId::Cursor, "cursor", None, source, now_unix_secs);
         let last_activity_at = latest_mtime_secs(
             &roots.roaming_app_data.join(r"Cursor\User\workspaceStorage"),
             2,
