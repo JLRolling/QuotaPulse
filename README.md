@@ -44,11 +44,11 @@ Existing AI usage meters often clutter your screen with token charts, burn-rate 
 
 ## Quick Start
 
-### Run Pre-Built Binary (Windows 11 x64)
-1. Download `QuotaPulse.exe` from the [Releases](../../releases) page (or run `release/QuotaPulse.exe` locally).
-2. Double-click `QuotaPulse.exe` — the minimalist pill appears on the bottom-left of your Windows 11 taskbar.
-3. Click the pill to open the flyout and toggle **Start with Windows** or **AI agent status & input alerts** in Settings (gear icon).
-4. Right-click the QuotaPulse icon in the system tray to show/hide or **Quit**.
+### Run or Install (Windows 11 x64)
+* **Interactive Installer (`QuotaPulse_*_x64-setup.exe`):** Choose per-user or all-users mode, select a custom install directory, configure Start Menu folder, and optionally create a Desktop shortcut.
+* **Portable Binary (`QuotaPulse.exe`):** Double-click `release/QuotaPulse.exe` without installation — the minimalist strip appears on your Windows 11 taskbar.
+* Click the strip to open the Clear Glass flyout, toggle **Start with Windows**, **AI agent status & input alerts**, or **Taskbar side** (`Auto` / `Left` / `Near tray`) in Settings (gear icon).
+* Right-click the QuotaPulse icon in the system tray to show/hide or **Quit**.
 
 ### Build from Source
 Requirements: **Rust (stable)**, **Node.js 20+**, **Windows 11 SDK / MSVC Build Tools**.

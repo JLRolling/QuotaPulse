@@ -8,7 +8,12 @@ import type {
 } from "./bindings";
 import { clampPercent, formatPercent, h, svgIcon } from "./dom";
 import { getDictionary, type UiDictionary } from "./i18n";
-import { emptyStateIconMarkup, gearIconMarkup, providerIconMarkup } from "./icons";
+import {
+    emptyStateIconMarkup,
+    gearIconMarkup,
+    providerIconMarkup,
+    refreshIconMarkup,
+} from "./icons";
 import { applyThemeTokens } from "./theme";
 
 const root = document.getElementById("flyout-root") as HTMLElement;
@@ -299,8 +304,37 @@ function render(): void {
     document.documentElement.lang = locale;
     root.tabIndex = -1;
 
-    const footer = h("footer", "flyout-footer", formatAge(current.updatedUnixMs, t));
-    footer.id = "updated-label";
+    const ageSpan = h("span", "footer-age", formatAge(current.updatedUnixMs, t));
+    ageSpan.id = "updated-label";
+
+    const refreshBtn = h(
+        "button",
+        scanning ? "footer-refresh-btn is-spinning" : "footer-refresh-btn",
+    );
+    refreshBtn.type = "button";
+    refreshBtn.disabled = scanning;
+    refreshBtn.dataset.focusKey = "footerRefresh";
+    refreshBtn.title = t.refreshNowAria;
+    refreshBtn.setAttribute("aria-label", t.refreshNowAria);
+    refreshBtn.append(svgIcon(refreshIconMarkup()));
+    refreshBtn.addEventListener("click", () => {
+        if (scanning) return;
+        scanning = true;
+        errorBanner = null;
+        render();
+        void commands
+            .refreshNow()
+            .then((snap) => {
+                scanning = false;
+                applySnapshot(snap);
+            })
+            .catch(() => {
+                scanning = false;
+                render();
+            });
+    });
+
+    const footer = h("footer", "flyout-footer", ageSpan, refreshBtn);
 
     const liveRegion = h("div", "sr-only", liveAnnouncement);
     liveRegion.setAttribute("aria-live", "polite");

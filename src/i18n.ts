@@ -18,6 +18,7 @@ export interface UiDictionary {
     emptyDescription: string;
     emptyScanAgain: string;
     emptyScanning: string;
+    refreshNowAria: string;
     localFallback: string;
     cachedBadge: string;
     focusActionHint: (name: string) => string;
@@ -63,6 +64,7 @@ const EN_DICT: UiDictionary = {
         "Launch or sign in to Claude Code, Antigravity, Gemini CLI, Codex CLI, or Cursor to monitor quotas.",
     emptyScanAgain: "Scan again",
     emptyScanning: "Scanning...",
+    refreshNowAria: "Refresh quotas now",
     localFallback: "Local",
     cachedBadge: "Cached",
     focusActionHint: (name) => `Focus ${name} window`,
@@ -98,6 +100,7 @@ const PL_DICT: UiDictionary = {
         "Uruchom lub zaloguj się do Claude Code, Antigravity, Gemini CLI, Codex CLI albo Cursor, aby monitorować limity.",
     emptyScanAgain: "Skanuj ponownie",
     emptyScanning: "Skanowanie...",
+    refreshNowAria: "Odśwież limity teraz",
     localFallback: "Lokalny",
     cachedBadge: "Z cache",
     focusActionHint: (name) => `Przejdź do okna ${name}`,

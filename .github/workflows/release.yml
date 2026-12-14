@@ -28,15 +28,22 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci
 
-      - name: Build Windows x64 executable
+      - name: Build Windows x64 installer (NSIS)
+        run: npm run tauri build -- --bundles nsis
+
+      - name: Build Windows x64 portable executable
         run: npm run tauri build -- --no-bundle
 
-      - name: Prepare release asset
+      - name: Prepare release assets
         shell: pwsh
-        run: Copy-Item "src-tauri\target\release\quotapulse.exe" "QuotaPulse-windows-x64.exe"
+        run: |
+          Copy-Item "src-tauri\target\release\quotapulse.exe" "QuotaPulse-windows-x64-portable.exe"
+          Copy-Item "src-tauri\target\release\bundle\nsis\QuotaPulse_*_x64-setup.exe" "QuotaPulse-windows-x64-setup.exe"
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          files: QuotaPulse-windows-x64.exe
+          files: |
+            QuotaPulse-windows-x64-setup.exe
+            QuotaPulse-windows-x64-portable.exe
           generate_release_notes: true

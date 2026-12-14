@@ -200,7 +200,7 @@ pub fn compute_flyout_rect_for_strip(
         (provider_count as f64 * FLYOUT_PROVIDER_HEADER_PX)
             + (total_windows_count as f64 * FLYOUT_WINDOW_ROW_PX)
     };
-    let settings_extra = if settings_open { 136.0 } else { 0.0 };
+    let settings_extra = if settings_open { 128.0 } else { 0.0 };
     let logical_height = FLYOUT_BASE_HEIGHT_PX + body_height + settings_extra;
     let height = (logical_height * scale).round() as i32;
     let gap = (FLYOUT_GAP_ABOVE_TASKBAR_PX * scale).round() as i32;

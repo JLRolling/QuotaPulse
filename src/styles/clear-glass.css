@@ -260,7 +260,7 @@ body {
 
 .provider {
     position: relative;
-    padding: 10px 16px 11px;
+    padding: 11px 16px 12px;
     border-bottom: 1px solid var(--qp-border);
     cursor: pointer;
     transition: background-color 180ms cubic-bezier(0.22, 1, 0.36, 1),
@@ -534,7 +534,7 @@ body {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    margin-bottom: 6px;
+    margin-bottom: 7px;
 }
 
 .provider-title {
@@ -616,6 +616,10 @@ body {
     color: var(--qp-muted);
 }
 
+.quota-row + .quota-row {
+    margin-top: 2px;
+}
+
 .quota-label {
     white-space: nowrap;
     overflow: hidden;
@@ -650,8 +654,44 @@ body {
 
 .flyout-footer {
     margin-top: auto;
-    padding: 10px 16px 12px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 9px 16px 10px;
     border-top: 1px solid var(--qp-border);
     color: var(--qp-muted);
     font-size: 12px;
+}
+
+.footer-refresh-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 22px;
+    height: 22px;
+    padding: 0;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--qp-muted);
+    cursor: pointer;
+    transition: background-color 160ms ease, color 160ms ease, transform 220ms ease;
+}
+
+.footer-refresh-btn:hover:not(:disabled),
+.footer-refresh-btn:focus-visible {
+    color: var(--qp-text);
+    background: color-mix(in srgb, var(--qp-accent) 14%, rgba(255, 255, 255, 0.08));
+    outline: none;
+}
+
+.footer-refresh-btn.is-spinning svg {
+    animation: qp-spin 0.8s linear infinite;
+}
+
+@keyframes qp-spin {
+    to {
+        transform: rotate(360deg);
+    }
 }

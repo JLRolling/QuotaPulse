@@ -25,6 +25,9 @@ const GEAR_BODY =
 const EMPTY_BODY =
     '<circle cx="8" cy="8" r="5.6" stroke-dasharray="2.4 2.2"/><path d="M5.5 8H10.5"/><path d="M8 5.5V10.5"/>';
 
+const REFRESH_BODY =
+    '<path d="M13.2 8a5.2 5.2 0 1 1-1.35-3.5"/><path d="M13.4 2.8v2.6h-2.6"/>';
+
 export function providerIconMarkup(id: ProviderId): string {
     return `${BRAND_SVG_OPEN}<path d="${ICON_PATHS[id]}"/></svg>`;
 }
@@ -35,4 +38,8 @@ export function gearIconMarkup(): string {
 
 export function emptyStateIconMarkup(): string {
     return `${STROKE_SVG_OPEN}${EMPTY_BODY}</svg>`;
+}
+
+export function refreshIconMarkup(): string {
+    return `${STROKE_SVG_OPEN}${REFRESH_BODY}</svg>`;
 }
