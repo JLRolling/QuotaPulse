@@ -5,16 +5,60 @@ use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
 
 use crate::config::constants::SHELL_TRAY_WND_CLASS;
-use crate::domain::layout::{compute_flyout_rect, PixelRect};
+use crate::config::settings::TaskbarPlacement;
+use crate::domain::layout::{
+    compute_flyout_rect_for_strip, compute_strip_local_rect, infer_taskbar_edge, PixelRect,
+    TaskbarEdge, TaskbarGeometry,
+};
 use crate::models::provider::ProviderId;
 
-/// Queries the Windows taskbar (`Shell_TrayWnd`) handle, screen rectangle, and DPI scale factor.
 #[cfg(windows)]
-pub fn query_taskbar_info() -> Option<(windows::Win32::Foundation::HWND, PixelRect, f64)> {
-    use windows::core::PCWSTR;
+fn rect_to_pixel(r: windows::Win32::Foundation::RECT) -> PixelRect {
+    PixelRect {
+        x: r.left,
+        y: r.top,
+        width: r.right - r.left,
+        height: r.bottom - r.top,
+    }
+}
+
+#[cfg(windows)]
+fn read_taskbar_centered_alignment() -> bool {
+    use std::ffi::c_void;
+    use windows::core::w;
+    use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
+
+    let mut value: u32 = 1;
+    let mut size: u32 = std::mem::size_of::<u32>() as u32;
+    let ok = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            w!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced"),
+            w!("TaskbarAl"),
+            RRF_RT_REG_DWORD,
+            None,
+            Some((&mut value as *mut u32).cast::<c_void>()),
+            Some(&mut size),
+        )
+        .is_ok()
+    };
+    if ok {
+        value != 0
+    } else {
+        true
+    }
+}
+
+/// Queries full Windows taskbar geometry (4 edges, monitor bounds, tray/buttons bands, alignment).
+#[cfg(windows)]
+pub fn query_taskbar_geometry() -> Option<(windows::Win32::Foundation::HWND, TaskbarGeometry)> {
+    use windows::core::{w, PCWSTR};
     use windows::Win32::Foundation::RECT;
+    use windows::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    };
     use windows::Win32::UI::HiDpi::GetDpiForWindow;
-    use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, GetWindowRect};
+    use windows::Win32::UI::WindowsAndMessaging::{FindWindowExW, FindWindowW, GetWindowRect};
 
     let class_name: Vec<u16> = OsStr::new(SHELL_TRAY_WND_CLASS)
         .encode_wide()
@@ -23,21 +67,79 @@ pub fn query_taskbar_info() -> Option<(windows::Win32::Foundation::HWND, PixelRe
 
     unsafe {
         let hwnd = FindWindowW(PCWSTR(class_name.as_ptr()), PCWSTR::null()).ok()?;
-        let mut rect = RECT::default();
-        GetWindowRect(hwnd, &mut rect).ok()?;
+        let mut raw_rect = RECT::default();
+        GetWindowRect(hwnd, &mut raw_rect).ok()?;
+        let taskbar = rect_to_pixel(raw_rect);
+
+        let hmon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        let mut mon_info = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        let monitor = if GetMonitorInfoW(hmon, &mut mon_info).as_bool() {
+            rect_to_pixel(mon_info.rcMonitor)
+        } else {
+            PixelRect {
+                x: 0,
+                y: 0,
+                width: taskbar.width.max(1920),
+                height: taskbar.height.max(1080),
+            }
+        };
+
         let dpi = GetDpiForWindow(hwnd);
         let scale = if dpi > 0 { f64::from(dpi) / 96.0 } else { 1.0 };
+        let edge = infer_taskbar_edge(taskbar, monitor);
+        let is_centered = match edge {
+            TaskbarEdge::Bottom | TaskbarEdge::Top => read_taskbar_centered_alignment(),
+            TaskbarEdge::Left | TaskbarEdge::Right => false,
+        };
+
+        let mut tray_notify = None;
+        if let Ok(tn) = FindWindowExW(Some(hwnd), None, w!("TrayNotifyWnd"), PCWSTR::null()) {
+            let mut tr = RECT::default();
+            if GetWindowRect(tn, &mut tr).is_ok() && (tr.right - tr.left) > 0 {
+                tray_notify = Some(rect_to_pixel(tr));
+            }
+        }
+
+        let mut taskbar_buttons = None;
+        if let Ok(rb) = FindWindowExW(Some(hwnd), None, w!("ReBarWindow32"), PCWSTR::null()) {
+            let mut rr = RECT::default();
+            if GetWindowRect(rb, &mut rr).is_ok() && (rr.right - rr.left) > 0 {
+                let mut pr = rect_to_pixel(rr);
+                // Windows 11 places the centered Start button just left of ReBarWindow32.
+                if let Ok(st) = FindWindowExW(Some(hwnd), None, w!("Start"), PCWSTR::null()) {
+                    let mut sr = RECT::default();
+                    if GetWindowRect(st, &mut sr).is_ok() && (sr.right - sr.left) > 0 {
+                        let min_x = pr.x.min(sr.left);
+                        pr.width = (pr.x + pr.width) - min_x;
+                        pr.x = min_x;
+                    }
+                }
+                taskbar_buttons = Some(pr);
+            }
+        }
+
         Some((
             hwnd,
-            PixelRect {
-                x: rect.left,
-                y: rect.top,
-                width: rect.right - rect.left,
-                height: rect.bottom - rect.top,
+            TaskbarGeometry {
+                taskbar,
+                monitor,
+                edge,
+                is_centered,
+                tray_notify,
+                taskbar_buttons,
+                scale,
             },
-            scale,
         ))
     }
+}
+
+/// Queries the Windows taskbar (`Shell_TrayWnd`) handle, screen rectangle, and DPI scale factor.
+#[cfg(windows)]
+pub fn query_taskbar_info() -> Option<(windows::Win32::Foundation::HWND, PixelRect, f64)> {
+    query_taskbar_geometry().map(|(hwnd, g)| (hwnd, g.taskbar, g.scale))
 }
 
 /// Returns `true` when a fullscreen game, video, or presentation mode is active.
@@ -65,28 +167,31 @@ pub fn is_fullscreen_active() -> bool {
     false
 }
 
-/// Positions the flyout window directly above the left-taskbar strip.
+/// Positions the flyout window adjacent to the taskbar strip across all orientations and alignments.
 #[cfg(windows)]
 pub fn position_flyout_window(
     window: &tauri::WebviewWindow,
     provider_count: usize,
     total_windows_count: usize,
     settings_open: bool,
+    placement: TaskbarPlacement,
     activate: bool,
 ) {
     use windows::Win32::UI::WindowsAndMessaging::{
         SetWindowPos, HWND_TOPMOST, SWP_NOACTIVATE, SWP_SHOWWINDOW,
     };
 
-    let Some((_, taskbar_rect, scale)) = query_taskbar_info() else {
+    let Some((_, geom)) = query_taskbar_geometry() else {
         return;
     };
-    let mut flyout = compute_flyout_rect(taskbar_rect, provider_count, total_windows_count, scale);
-    if settings_open {
-        let extra = (66.0 * scale).round() as i32;
-        flyout.y -= extra;
-        flyout.height += extra;
-    }
+    let strip_local = compute_strip_local_rect(&geom, provider_count, placement);
+    let flyout = compute_flyout_rect_for_strip(
+        &geom,
+        strip_local,
+        provider_count,
+        total_windows_count,
+        settings_open,
+    );
     let flags = if activate {
         SWP_SHOWWINDOW
     } else {
@@ -113,6 +218,7 @@ pub fn position_flyout_window(
     _provider_count: usize,
     _total_windows_count: usize,
     _settings_open: bool,
+    _placement: TaskbarPlacement,
     _activate: bool,
 ) {
 }

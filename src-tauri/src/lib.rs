@@ -22,7 +22,7 @@ use crate::config::settings::{app_data_dir, load_settings_from};
 use crate::ipc::commands::{
     focus_provider, get_snapshot, get_theme_tokens, hide_flyout, refresh_now,
     refresh_snapshot_internal, set_autostart, set_claude_hooks, set_flyout_settings_open,
-    toggle_flyout, toggle_flyout_internal,
+    set_taskbar_placement, toggle_flyout, toggle_flyout_internal,
 };
 use crate::models::app_state::{AppSnapshot, SharedState};
 use crate::models::theme::ThemeTokens;
@@ -40,6 +40,7 @@ pub fn build_specta_registry() -> Builder<tauri::Wry> {
             focus_provider,
             set_autostart,
             set_claude_hooks,
+            set_taskbar_placement,
         ])
         .events(collect_events![AppSnapshot, ThemeTokens])
 }

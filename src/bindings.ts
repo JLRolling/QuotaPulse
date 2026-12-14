@@ -15,6 +15,7 @@ export const commands = {
 	focusProvider: (providerId: ProviderId, options?: InvokeOptions) => __TAURI_INVOKE<null>("focus_provider", { providerId }, options),
 	setAutostart: (enabled: boolean, options?: InvokeOptions) => __TAURI_INVOKE<AppSnapshot_Serialize>("set_autostart", { enabled }, options),
 	setClaudeHooks: (enabled: boolean, options?: InvokeOptions) => __TAURI_INVOKE<AppSnapshot_Serialize>("set_claude_hooks", { enabled }, options),
+	setTaskbarPlacement: (placement: TaskbarPlacement, options?: InvokeOptions) => __TAURI_INVOKE<AppSnapshot_Serialize>("set_taskbar_placement", { placement }, options),
 };
 
 /** Events */
@@ -64,10 +65,22 @@ export const tauriEvents = {
 export type AgentAttentionState = "idle" | "working" | "needsInput";
 
 /**  Persistent user preferences stored under `%LOCALAPPDATA%\QuotaPulse\settings.json`. */
-export type AppSettings = {
+export type AppSettings = AppSettings_Serialize | AppSettings_Deserialize;
+
+/**  Persistent user preferences stored under `%LOCALAPPDATA%\QuotaPulse\settings.json`. */
+export type AppSettings_Deserialize = {
 	autostartEnabled: boolean,
 	claudeHooksEnabled: boolean,
 	refreshIntervalSecs: number,
+	taskbarPlacement?: TaskbarPlacement,
+};
+
+/**  Persistent user preferences stored under `%LOCALAPPDATA%\QuotaPulse\settings.json`. */
+export type AppSettings_Serialize = {
+	autostartEnabled: boolean,
+	claudeHooksEnabled: boolean,
+	refreshIntervalSecs: number,
+	taskbarPlacement: TaskbarPlacement,
 };
 
 /**  Complete state payload pushed to both `pill` and `flyout` windows. */
@@ -78,7 +91,7 @@ export type AppSnapshot_Deserialize = {
 	detectedCount: number,
 	providers: ProviderSnapshot_Deserialize[],
 	updatedUnixMs: number | null,
-	settings: AppSettings,
+	settings: AppSettings_Deserialize,
 	theme: ThemeTokens,
 	locale: string,
 };
@@ -88,7 +101,7 @@ export type AppSnapshot_Serialize = {
 	detectedCount: number,
 	providers: ProviderSnapshot_Serialize[],
 	updatedUnixMs: number | null,
-	settings: AppSettings,
+	settings: AppSettings_Serialize,
 	theme: ThemeTokens,
 	locale: string,
 };
@@ -145,6 +158,9 @@ export type QuotaWindow_Serialize = {
 	/**  Formatted reset time or countdown (e.g., `"2h 18m"` or `"Thu 14:00"`). */
 	resetsLabel: string,
 };
+
+/**  User preference for anchoring the taskbar strip along the active Windows taskbar. */
+export type TaskbarPlacement = "auto" | "left" | "beforeTray";
 
 /**  Dynamic Windows 11 theme and system accent color tokens forwarded to the frontend. */
 export type ThemeTokens = {

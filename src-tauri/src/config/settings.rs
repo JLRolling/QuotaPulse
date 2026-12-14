@@ -8,6 +8,16 @@ use crate::config::constants::{
     DEFAULT_REFRESH_INTERVAL_SECS, MAX_REFRESH_INTERVAL_SECS, MIN_REFRESH_INTERVAL_SECS,
 };
 
+/// User preference for anchoring the taskbar strip along the active Windows taskbar.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum TaskbarPlacement {
+    #[default]
+    Auto,
+    Left,
+    BeforeTray,
+}
+
 /// Persistent user preferences stored under `%LOCALAPPDATA%\QuotaPulse\settings.json`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Type)]
 #[serde(rename_all = "camelCase")]
@@ -15,6 +25,8 @@ pub struct AppSettings {
     pub autostart_enabled: bool,
     pub claude_hooks_enabled: bool,
     pub refresh_interval_secs: u32,
+    #[serde(default)]
+    pub taskbar_placement: TaskbarPlacement,
 }
 
 impl Default for AppSettings {
@@ -23,6 +35,7 @@ impl Default for AppSettings {
             autostart_enabled: false,
             claude_hooks_enabled: false,
             refresh_interval_secs: DEFAULT_REFRESH_INTERVAL_SECS,
+            taskbar_placement: TaskbarPlacement::Auto,
         }
     }
 }

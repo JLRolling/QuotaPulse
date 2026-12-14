@@ -1,4 +1,4 @@
-import type { AgentAttentionState } from "./bindings";
+import type { AgentAttentionState, TaskbarPlacement } from "./bindings";
 
 export type UiLocale = "pl" | "en";
 
@@ -8,6 +8,8 @@ export interface UiDictionary {
     status: Record<AgentAttentionState, string>;
     autostartLabel: string;
     claudeHooksLabel: string;
+    placementLabel: string;
+    placementOptions: Record<TaskbarPlacement, string>;
     waitingForData: string;
     justNow: string;
     updatedSeconds: (seconds: number) => string;
@@ -46,6 +48,12 @@ const EN_DICT: UiDictionary = {
     },
     autostartLabel: "Start with Windows",
     claudeHooksLabel: "AI agent status & input alerts",
+    placementLabel: "Taskbar side",
+    placementOptions: {
+        auto: "Auto",
+        left: "Left",
+        beforeTray: "Near tray",
+    },
     waitingForData: "Waiting for data",
     justNow: "Just now",
     updatedSeconds: (s) => `Updated ${s}s ago`,
@@ -75,6 +83,12 @@ const PL_DICT: UiDictionary = {
     },
     autostartLabel: "Uruchamiaj z systemem Windows",
     claudeHooksLabel: "Status i powiadomienia agentów AI",
+    placementLabel: "Położenie na pasku",
+    placementOptions: {
+        auto: "Auto",
+        left: "Lewa",
+        beforeTray: "Przy zegarze",
+    },
     waitingForData: "Oczekiwanie na dane",
     justNow: "Przed chwilą",
     updatedSeconds: (s) => `Zaktualizowano ${s} s temu`,

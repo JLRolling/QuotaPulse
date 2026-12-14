@@ -5,6 +5,7 @@ use tauri::{AppHandle, Manager, State};
 use tauri_specta::Event;
 
 use crate::config::constants::FLYOUT_WINDOW_LABEL;
+use crate::config::settings::TaskbarPlacement;
 use crate::config::settings::{app_data_dir, save_settings_to};
 use crate::domain::detector::detect_installed_providers;
 use crate::io::autostart::set_windows_autostart;
@@ -97,6 +98,7 @@ pub async fn toggle_flyout_internal(app: &AppHandle, state: &SharedState) -> Res
         snapshot.providers.len(),
         total_rows,
         settings_open,
+        snapshot.settings.taskbar_placement,
         true,
     );
     let _ = flyout.show();
@@ -138,7 +140,14 @@ pub async fn set_flyout_settings_open(
         if flyout.is_visible().unwrap_or(false) {
             let snapshot = state.inner.read().await.clone();
             let total_rows: usize = snapshot.providers.iter().map(|p| p.windows.len()).sum();
-            position_flyout_window(&flyout, snapshot.providers.len(), total_rows, open, true);
+            position_flyout_window(
+                &flyout,
+                snapshot.providers.len(),
+                total_rows,
+                open,
+                snapshot.settings.taskbar_placement,
+                true,
+            );
         }
     }
     Ok(())
@@ -201,4 +210,40 @@ pub async fn set_claude_hooks(
         guard.settings = updated_settings;
     }
     Ok(refresh_snapshot_internal(&app, &state).await)
+}
+
+#[tauri::command]
+pub async fn set_taskbar_placement(
+    placement: TaskbarPlacement,
+    app: AppHandle,
+    state: State<'_, SharedState>,
+) -> Result<AppSnapshot, String> {
+    let mut updated_settings = state.inner.read().await.settings.clone();
+    updated_settings.taskbar_placement = placement;
+    if let Some(path) = app_data_dir().map(|d| d.join("settings.json")) {
+        save_settings_to(&path, &updated_settings)?;
+    }
+    let snapshot = {
+        let mut guard = state.inner.write().await;
+        guard.settings = updated_settings;
+        guard.clone()
+    };
+    let flyout = app.get_webview_window(FLYOUT_WINDOW_LABEL);
+    update_taskbar_strip(&snapshot, flyout.as_ref());
+    if let Some(ref f) = flyout {
+        if f.is_visible().unwrap_or(false) {
+            let total_rows: usize = snapshot.providers.iter().map(|p| p.windows.len()).sum();
+            let settings_open = state.settings_open.load(Ordering::Relaxed);
+            position_flyout_window(
+                f,
+                snapshot.providers.len(),
+                total_rows,
+                settings_open,
+                placement,
+                true,
+            );
+        }
+    }
+    let _ = snapshot.emit(&app);
+    Ok(snapshot)
 }

@@ -2,11 +2,13 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::config::constants::{TASKBAR_STRIP_CLASS, WM_APP_ACTIVATE_FLYOUT};
-use crate::domain::layout::{compute_pill_local_rect, PixelRect};
+use crate::domain::layout::{
+    compute_pill_local_rect, compute_strip_local_rect, PixelRect, TaskbarEdge,
+};
 use crate::io::provider_logos::{
     ANTIGRAVITY_POLYS, CLAUDE_POLYS, CODEX_POLYS, CURSOR_POLYS, GEMINI_POLYS,
 };
-use crate::io::win_taskbar::{is_fullscreen_active, query_taskbar_info};
+use crate::io::win_taskbar::{is_fullscreen_active, query_taskbar_geometry, query_taskbar_info};
 use crate::models::app_state::AppSnapshot;
 use crate::models::provider::{AgentAttentionState, ProviderId, ProviderSnapshot};
 
@@ -66,6 +68,7 @@ struct StripPayload {
     rect: PixelRect,
     scale: f64,
     fullscreen: bool,
+    vertical: bool,
 }
 
 /// Click callback wired from Tauri to toggle the flyout popover.
@@ -160,7 +163,7 @@ struct StripDrawStyle {
 #[cfg(windows)]
 unsafe fn draw_empty_slot(g: *mut GpGraphics, slot_w: f32, style: &StripDrawStyle) {
     let s = style.scale;
-    let pad_x = 8.0 * s;
+    let pad_x = if slot_w < 60.0 * s { 4.0 * s } else { 8.0 * s };
     let top_y = ((style.height - 24.0 * s) / 2.0).max(2.0 * s);
 
     // Muted QuotaPulse diamond icon matching active slot proportions.
@@ -217,12 +220,14 @@ unsafe fn draw_slot(
     g: *mut GpGraphics,
     provider: &ProviderSnapshot,
     slot_x: f32,
+    slot_y: f32,
     slot_w: f32,
+    slot_h: f32,
     style: &StripDrawStyle,
 ) {
     let s = style.scale;
-    let pad_x = 8.0 * s;
-    let top_y = ((style.height - 24.0 * s) / 2.0).max(2.0 * s);
+    let pad_x = if slot_w < 60.0 * s { 4.0 * s } else { 8.0 * s };
+    let top_y = slot_y + ((slot_h - 24.0 * s) / 2.0).max(2.0 * s);
 
     draw_provider_icon(g, provider.id, slot_x + pad_x, top_y, s, style.text_color);
 
@@ -546,7 +551,22 @@ unsafe fn render_layered_strip(hwnd: HWND, payload: &StripPayload, anim_tick: bo
             };
 
             if payload.snapshot.providers.is_empty() {
-                draw_empty_slot(g, slot_w, &draw_style);
+                draw_empty_slot(g, w as f32, &draw_style);
+            } else if payload.vertical {
+                let slot_h = (((h as f32) - 8.0 * s).max(16.0)) / (count as f32);
+                for (idx, provider) in payload.snapshot.providers.iter().enumerate() {
+                    let sy = 4.0 * s + (idx as f32) * slot_h;
+                    if idx > 0 {
+                        let mut div_pen: *mut GpPen = std::ptr::null_mut();
+                        if GdipCreatePen1(divider_col, 1.0, UnitPixel, &mut div_pen).0 == 0
+                            && !div_pen.is_null()
+                        {
+                            let _ = GdipDrawLine(g, div_pen, 6.0 * s, sy, (w as f32) - 6.0 * s, sy);
+                            let _ = GdipDeletePen(div_pen);
+                        }
+                    }
+                    draw_slot(g, provider, 0.0, sy, w as f32, slot_h, &draw_style);
+                }
             } else {
                 for (idx, provider) in payload.snapshot.providers.iter().enumerate() {
                     let sx = (idx as f32) * slot_w;
@@ -559,7 +579,7 @@ unsafe fn render_layered_strip(hwnd: HWND, payload: &StripPayload, anim_tick: bo
                             let _ = GdipDeletePen(div_pen);
                         }
                     }
-                    draw_slot(g, provider, sx, slot_w, &draw_style);
+                    draw_slot(g, provider, sx, 0.0, slot_w, h as f32, &draw_style);
                 }
             }
 
@@ -770,11 +790,15 @@ pub fn update_taskbar_strip(snapshot: &AppSnapshot, flyout_window: Option<&tauri
         }
     }
 
-    let Some((tray_hwnd, taskbar_rect, scale)) = query_taskbar_info() else {
+    let Some((tray_hwnd, geom)) = query_taskbar_geometry() else {
         return;
     };
-    let count = snapshot.providers.len().max(1);
-    let rect = compute_pill_local_rect(taskbar_rect.height, count, scale);
+    let rect = compute_strip_local_rect(
+        &geom,
+        snapshot.providers.len(),
+        snapshot.settings.taskbar_placement,
+    );
+    let vertical = matches!(geom.edge, TaskbarEdge::Left | TaskbarEdge::Right);
 
     {
         let mut guard = LATEST_PAYLOAD.lock().unwrap_or_else(|e| e.into_inner());
@@ -782,8 +806,9 @@ pub fn update_taskbar_strip(snapshot: &AppSnapshot, flyout_window: Option<&tauri
             snapshot: snapshot.clone(),
             tray_hwnd_raw: tray_hwnd.0 as isize,
             rect,
-            scale,
+            scale: geom.scale,
             fullscreen,
+            vertical,
         }));
     }
 

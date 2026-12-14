@@ -4,6 +4,7 @@ import type {
     ProviderId,
     ProviderSnapshot_Serialize,
     QuotaWindow_Serialize,
+    TaskbarPlacement,
 } from "./bindings";
 import { clampPercent, formatPercent, h, svgIcon } from "./dom";
 import { getDictionary, type UiDictionary } from "./i18n";
@@ -197,14 +198,13 @@ function applySnapshot(snapshot: AppSnapshot_Serialize): void {
 }
 
 function toggleSetting(
-    action: (enabled: boolean) => Promise<AppSnapshot_Serialize>,
-    enabled: boolean,
+    action: () => Promise<AppSnapshot_Serialize>,
     t: UiDictionary,
 ): void {
     savingSetting = true;
     errorBanner = null;
     render();
-    void action(enabled)
+    void action()
         .then((snap) => {
             savingSetting = false;
             applySnapshot(snap);
@@ -217,19 +217,47 @@ function toggleSetting(
         });
 }
 
+function placementSelector(snapshot: AppSnapshot_Serialize, t: UiDictionary): HTMLElement {
+    const options: TaskbarPlacement[] = ["auto", "left", "beforeTray"];
+    const buttons = options.map((opt) => {
+        const active = snapshot.settings.taskbarPlacement === opt;
+        const btn = h(
+            "button",
+            active ? "placement-btn is-active" : "placement-btn",
+            t.placementOptions[opt],
+        );
+        btn.type = "button";
+        btn.disabled = savingSetting;
+        btn.dataset.focusKey = `placement:${opt}`;
+        btn.setAttribute("aria-pressed", String(active));
+        btn.addEventListener("click", () => {
+            if (active || savingSetting) return;
+            toggleSetting(() => commands.setTaskbarPlacement(opt), t);
+        });
+        return btn;
+    });
+    return h(
+        "div",
+        "placement-row",
+        h("span", undefined, t.placementLabel),
+        h("div", "placement-group", ...buttons),
+    );
+}
+
 function settingsPanel(snapshot: AppSnapshot_Serialize, t: UiDictionary): HTMLElement {
     return h(
         "div",
         "settings",
         checkbox("setting:autostart", t.autostartLabel, snapshot.settings.autostartEnabled, (enabled) =>
-            toggleSetting((value) => commands.setAutostart(value), enabled, t),
+            toggleSetting(() => commands.setAutostart(enabled), t),
         ),
         checkbox(
             "setting:claudeHooks",
             t.claudeHooksLabel,
             snapshot.settings.claudeHooksEnabled,
-            (enabled) => toggleSetting((value) => commands.setClaudeHooks(value), enabled, t),
+            (enabled) => toggleSetting(() => commands.setClaudeHooks(enabled), t),
         ),
+        placementSelector(snapshot, t),
     );
 }
 
