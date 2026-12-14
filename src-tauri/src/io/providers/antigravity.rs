@@ -16,16 +16,16 @@ use crate::domain::detector::{DetectionRoots, FsProbe};
 use crate::domain::parser::{parse_agy_usage_json, parse_antigravity_quota_summary, ParsedQuota};
 use crate::io::fs_probe::WindowsFsProbe;
 use crate::io::providers::cache::resolve_quota_with_cache;
-use crate::io::providers::{has_running_process, latest_mtime_secs, ProviderAdapter};
+use crate::io::providers::{has_running_process, ProviderAdapter};
 use crate::models::provider::{ProviderId, ProviderSnapshot};
 
 pub struct AntigravityAdapter;
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-const QUOTA_CACHE_TTL: Duration = Duration::from_secs(30);
-const AGY_TIMEOUT: Duration = Duration::from_secs(5);
-const RPC_TIMEOUT: Duration = Duration::from_millis(1500);
+const QUOTA_CACHE_TTL: Duration = Duration::from_secs(10);
+const AGY_TIMEOUT: Duration = Duration::from_secs(3);
+const RPC_TIMEOUT: Duration = Duration::from_millis(450);
 const TRANSCRIPT_TAIL_BYTES: u64 = 65_536;
 
 struct AgyCache {
@@ -67,7 +67,7 @@ fn query_daemon_rpc_usage(roots: &DetectionRoots, now_unix_secs: i64) -> Option<
         .build()
         .ok()?;
 
-    for (_, hub_path) in hub_files.into_iter().take(5) {
+    for (_, hub_path) in hub_files.into_iter().take(3) {
         let Ok(raw) = fs::read_to_string(&hub_path) else {
             continue;
         };
@@ -139,8 +139,10 @@ fn run_agy_with_timeout(agy_bin: &Path) -> Option<String> {
 fn query_antigravity_usage_cached(
     roots: &DetectionRoots,
     now_unix_secs: i64,
+    allow_cli_fallback: bool,
+    force_refresh: bool,
 ) -> Option<ParsedQuota> {
-    {
+    if !force_refresh {
         let guard = AGY_CACHE.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(cached) = guard.as_ref() {
             if cached.fetched_at.elapsed() < QUOTA_CACHE_TTL {
@@ -150,6 +152,9 @@ fn query_antigravity_usage_cached(
     }
 
     let quota = query_daemon_rpc_usage(roots, now_unix_secs).or_else(|| {
+        if !allow_cli_fallback {
+            return None;
+        }
         let probe = WindowsFsProbe;
         probe
             .find_in_path("agy.exe")
@@ -166,9 +171,11 @@ fn query_antigravity_usage_cached(
     quota
 }
 
-/// Checks the tail of the most recently modified `transcript.jsonl` (strictly read-only, UTF-8 safe).
-fn detect_pending_antigravity_input(brain_dir: &Path) -> Option<i64> {
-    let entries = fs::read_dir(brain_dir).ok()?;
+/// Checks only the newest conversation transcript (avoiding walking thousands of screenshots/artifacts).
+fn detect_brain_activity_and_input(brain_dir: &Path) -> (Option<i64>, Option<i64>) {
+    let Ok(entries) = fs::read_dir(brain_dir) else {
+        return (None, None);
+    };
     let mut newest: Option<(std::time::SystemTime, PathBuf)> = None;
 
     for entry in entries.flatten() {
@@ -184,19 +191,29 @@ fn detect_pending_antigravity_input(brain_dir: &Path) -> Option<i64> {
         }
     }
 
-    let (mtime, path) = newest?;
+    let Some((mtime, path)) = newest else {
+        return (None, None);
+    };
     let secs = mtime
         .duration_since(std::time::UNIX_EPOCH)
         .ok()
-        .map(|d| d.as_secs() as i64)?;
+        .map(|d| d.as_secs() as i64);
 
-    let mut file = fs::File::open(path).ok()?;
-    let len = file.metadata().ok()?.len();
-    let tail_start = len.saturating_sub(TRANSCRIPT_TAIL_BYTES);
-    file.seek(SeekFrom::Start(tail_start)).ok()?;
+    let Ok(mut file) = fs::File::open(path) else {
+        return (secs, None);
+    };
+    let Ok(meta) = file.metadata() else {
+        return (secs, None);
+    };
+    let tail_start = meta.len().saturating_sub(TRANSCRIPT_TAIL_BYTES);
+    if file.seek(SeekFrom::Start(tail_start)).is_err() {
+        return (secs, None);
+    }
 
     let mut raw_bytes = Vec::new();
-    file.read_to_end(&mut raw_bytes).ok()?;
+    if file.read_to_end(&mut raw_bytes).is_err() {
+        return (secs, None);
+    }
     let text = String::from_utf8_lossy(&raw_bytes);
 
     let mut lines = text.lines();
@@ -204,12 +221,15 @@ fn detect_pending_antigravity_input(brain_dir: &Path) -> Option<i64> {
         let _ = lines.next();
     }
 
-    let last_line = lines.rev().find(|l| !l.trim().is_empty())?;
-    if last_line.contains("\"ask_question\"") || last_line.contains("\"RequestFeedback\":true") {
-        Some(secs)
+    let last_line = lines.rev().find(|l| !l.trim().is_empty());
+    let needs_input = if last_line
+        .is_some_and(|l| l.contains("\"ask_question\"") || l.contains("\"RequestFeedback\":true"))
+    {
+        secs
     } else {
         None
-    }
+    };
+    (secs, needs_input)
 }
 
 impl ProviderAdapter for AntigravityAdapter {
@@ -223,7 +243,23 @@ impl ProviderAdapter for AntigravityAdapter {
         running_procs: &HashSet<String>,
         now_unix_secs: i64,
     ) -> ProviderSnapshot {
-        let live = query_antigravity_usage_cached(roots, now_unix_secs);
+        self.collect_with_options(roots, running_procs, now_unix_secs, false)
+    }
+
+    fn collect_with_options(
+        &self,
+        roots: &DetectionRoots,
+        running_procs: &HashSet<String>,
+        now_unix_secs: i64,
+        force_refresh: bool,
+    ) -> ProviderSnapshot {
+        let process_running = has_running_process(running_procs, &["Antigravity.exe", "agy.exe"]);
+        let live = query_antigravity_usage_cached(
+            roots,
+            now_unix_secs,
+            process_running || force_refresh,
+            force_refresh,
+        );
         let parsed = resolve_quota_with_cache(
             ProviderId::Antigravity,
             "antigravity",
@@ -233,9 +269,7 @@ impl ProviderAdapter for AntigravityAdapter {
         );
 
         let brain_dir = roots.user_profile.join(r".gemini\antigravity\brain");
-        let last_activity_at = latest_mtime_secs(&brain_dir, 4);
-        let needs_input_at = detect_pending_antigravity_input(&brain_dir);
-        let process_running = has_running_process(running_procs, &["Antigravity.exe", "agy.exe"]);
+        let (last_activity_at, needs_input_at) = detect_brain_activity_and_input(&brain_dir);
 
         let attention = evaluate_attention_state(
             &AttentionSignals {

@@ -21,12 +21,13 @@ pub struct ClaudeAdapter;
 
 const QUOTAPULSE_HOOK_MARKER: &str = "QuotaPulse\\hooks";
 const OAUTH_USAGE_URL: &str = "https://api.anthropic.com/api/oauth/usage";
-const OAUTH_CACHE_TTL: Duration = Duration::from_secs(240);
-const OAUTH_ERROR_BACKOFF: Duration = Duration::from_secs(300);
+const OAUTH_CACHE_TTL: Duration = Duration::from_secs(90);
+const OAUTH_ERROR_BACKOFF: Duration = Duration::from_secs(120);
 const STATUSLINE_STALE_SECS: i64 = 600;
 
 struct OAuthCache {
     next_fetch_after: Instant,
+    rate_limited_until: Option<Instant>,
     last_good: Option<ParsedQuota>,
     stale: bool,
     hydrated: bool,
@@ -74,7 +75,7 @@ fn file_mtime_secs(path: &Path) -> Option<i64> {
         .map(|d| d.as_secs() as i64)
 }
 
-fn load_persisted_oauth_cache() -> Option<ParsedQuota> {
+pub(super) fn load_persisted_oauth_cache() -> Option<ParsedQuota> {
     let path = events_dir()?.join("claude_oauth_cache.json");
     let raw = fs::read_to_string(path).ok()?;
     let clean = raw.trim_start_matches('\u{feff}');
@@ -128,18 +129,21 @@ fn mark_stale(mut quota: ParsedQuota) -> ParsedQuota {
 
 enum OAuthFetchOutcome {
     Success(ParsedQuota),
+    RateLimited(Duration),
     Backoff(Duration),
 }
 
 fn query_claude_oauth_usage_cached(
     roots: &DetectionRoots,
     now_unix_secs: i64,
+    force_refresh: bool,
 ) -> Option<ParsedQuota> {
     let now_inst = Instant::now();
     let last_good_snapshot = {
         let mut guard = CLAUDE_OAUTH_CACHE.lock().unwrap_or_else(|e| e.into_inner());
         let state = guard.get_or_insert_with(|| OAuthCache {
             next_fetch_after: now_inst,
+            rate_limited_until: None,
             last_good: None,
             stale: false,
             hydrated: false,
@@ -153,7 +157,10 @@ fn query_claude_oauth_usage_cached(
                 }
             }
         }
-        if now_inst < state.next_fetch_after {
+        let in_rate_limit = state
+            .rate_limited_until
+            .is_some_and(|until| now_inst < until);
+        if in_rate_limit || (!force_refresh && now_inst < state.next_fetch_after) {
             return state
                 .last_good
                 .clone()
@@ -181,7 +188,7 @@ fn query_claude_oauth_usage_cached(
         {
             let access_token = tok.access_token.unwrap_or_default();
             let client = reqwest::blocking::Client::builder()
-                .timeout(Duration::from_secs(4))
+                .timeout(Duration::from_millis(2500))
                 .build();
             match client.and_then(|c| {
                 c.get(OAUTH_USAGE_URL)
@@ -197,16 +204,17 @@ fn query_claude_oauth_usage_cached(
                     },
                     Err(_) => OAuthFetchOutcome::Backoff(OAUTH_ERROR_BACKOFF),
                 },
-                Ok(resp) => {
+                Ok(resp) if resp.status().as_u16() == 429 => {
                     let retry_secs = resp
                         .headers()
                         .get("retry-after")
                         .and_then(|v| v.to_str().ok())
                         .and_then(|s| s.trim().parse::<u64>().ok())
-                        .map(|s| s.clamp(300, 900))
-                        .unwrap_or(OAUTH_ERROR_BACKOFF.as_secs());
-                    OAuthFetchOutcome::Backoff(Duration::from_secs(retry_secs))
+                        .map(|s| s.clamp(120, 900))
+                        .unwrap_or(180);
+                    OAuthFetchOutcome::RateLimited(Duration::from_secs(retry_secs))
                 }
+                Ok(_) => OAuthFetchOutcome::Backoff(OAUTH_ERROR_BACKOFF),
                 Err(_) => OAuthFetchOutcome::Backoff(OAUTH_ERROR_BACKOFF),
             }
         }
@@ -216,6 +224,7 @@ fn query_claude_oauth_usage_cached(
     let mut guard = CLAUDE_OAUTH_CACHE.lock().unwrap_or_else(|e| e.into_inner());
     let state = guard.get_or_insert_with(|| OAuthCache {
         next_fetch_after: Instant::now(),
+        rate_limited_until: None,
         last_good: last_good_snapshot.clone(),
         stale: true,
         hydrated: true,
@@ -226,11 +235,20 @@ fn query_claude_oauth_usage_cached(
             save_persisted_oauth_cache(&parsed);
             state.last_good = Some(parsed.clone());
             state.stale = false;
+            state.rate_limited_until = None;
             state.next_fetch_after = Instant::now() + OAUTH_CACHE_TTL;
             Some(parsed)
         }
+        OAuthFetchOutcome::RateLimited(delay) => {
+            state.stale = true;
+            let until = Instant::now() + delay;
+            state.rate_limited_until = Some(until);
+            state.next_fetch_after = until;
+            state.last_good.clone().map(mark_stale)
+        }
         OAuthFetchOutcome::Backoff(delay) => {
             state.stale = true;
+            state.rate_limited_until = None;
             state.next_fetch_after = Instant::now() + delay;
             state.last_good.clone().map(mark_stale)
         }
@@ -279,8 +297,18 @@ impl ProviderAdapter for ClaudeAdapter {
         running_procs: &HashSet<String>,
         now_unix_secs: i64,
     ) -> ProviderSnapshot {
+        self.collect_with_options(roots, running_procs, now_unix_secs, false)
+    }
+
+    fn collect_with_options(
+        &self,
+        roots: &DetectionRoots,
+        running_procs: &HashSet<String>,
+        now_unix_secs: i64,
+        force_refresh: bool,
+    ) -> ProviderSnapshot {
         let live = read_fresh_statusline(now_unix_secs)
-            .or_else(|| query_claude_oauth_usage_cached(roots, now_unix_secs));
+            .or_else(|| query_claude_oauth_usage_cached(roots, now_unix_secs, force_refresh));
         let parsed = resolve_quota_with_cache(
             ProviderId::ClaudeCode,
             "claude",
@@ -291,7 +319,7 @@ impl ProviderAdapter for ClaudeAdapter {
 
         let (needs_at, stopped_at, working_at) = read_attention_event();
         let config_dir = claude_config_dir(roots);
-        let projects_mtime = latest_mtime_secs(&config_dir.join("projects"), 5);
+        let projects_mtime = latest_mtime_secs(&config_dir.join("projects"), 3);
         let sessions_mtime = latest_mtime_secs(&config_dir.join("sessions"), 2);
         let last_activity_at = match (projects_mtime, sessions_mtime) {
             (Some(a), Some(b)) => Some(a.max(b)),

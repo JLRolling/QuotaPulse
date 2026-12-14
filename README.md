@@ -43,6 +43,11 @@
   <img src="docs/images/preview-taskbar.png" alt="QuotaPulse Windows 11 Taskbar Strip" width="460" />
 </p>
 
+<p align="center">
+  <strong>Idle &amp; Live Polling Footprint (<code>0% CPU</code> &middot; <code>6.0 MB</code> native core &middot; <code>114 MB</code> total with WebView2)</strong><br/><br/>
+  <img src="docs/images/preview-footprint.png" alt="QuotaPulse Windows Task Manager Footprint" width="520" />
+</p>
+
 ---
 
 ## Supported AI Coding Tools & Data Sources
@@ -73,7 +78,7 @@
 
 | Platform | Target Integration | Status |
 | :--- | :--- | :--- |
-| **Windows 11 x64** | Native `Shell_TrayWnd` Clear Glass strip + DWM blur-behind flyout + NSIS/Portable | **Released (`v0.2.4`)** |
+| **Windows 11 x64** | Native `Shell_TrayWnd` Clear Glass strip + DWM blur-behind flyout + NSIS/Portable | **Released (`v0.2.5`)** |
 | **Linux (Wayland & X11)** | StatusNotifierItem / AppIndicator tray strip + GTK/Layer-Shell transparent flyout + `.AppImage` / `.deb` | **In Development** |
 | **macOS (Apple Silicon & Intel)** | Native Menu Bar (`NSStatusItem`) + Clear Glass Popover (`NSVisualEffectView`) + `.dmg` | **Planned** |
 

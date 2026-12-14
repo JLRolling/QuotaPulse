@@ -25,16 +25,21 @@ use crate::models::theme::ThemeTokens;
 const FLYOUT_TOGGLE_DEBOUNCE_MS: i64 = 250;
 
 /// Recomputes full provider + theme snapshot on a blocking worker, updates shared state, and emits UI events.
-pub async fn refresh_snapshot_internal(app: &AppHandle, state: &SharedState) -> AppSnapshot {
+pub async fn refresh_snapshot_internal(
+    app: &AppHandle,
+    state: &SharedState,
+    force_refresh: bool,
+) -> AppSnapshot {
     let _refresh_guard = state.refresh_lock.lock().await;
 
     let hooks_enabled = state.inner.read().await.settings.claude_hooks_enabled;
-    let (mut providers_data, theme_opt, locale) = tokio::task::spawn_blocking(|| {
+    let (mut providers_data, theme_opt, locale) = tokio::task::spawn_blocking(move || {
         let roots = env_detection_roots();
         let detected = detect_installed_providers(&WindowsFsProbe, &roots);
         let running_procs = snapshot_running_processes();
         let now_secs = Utc::now().timestamp();
-        let data = providers::collect_all(&detected, &roots, &running_procs, now_secs);
+        let data =
+            providers::collect_all(&detected, &roots, &running_procs, now_secs, force_refresh);
         let theme = try_read_windows_theme_tokens();
         let locale = detect_windows_ui_locale();
         (data, theme, locale)
@@ -123,7 +128,7 @@ pub async fn refresh_now(
     app: AppHandle,
     state: State<'_, SharedState>,
 ) -> Result<AppSnapshot, String> {
-    Ok(refresh_snapshot_internal(&app, &state).await)
+    Ok(refresh_snapshot_internal(&app, &state, true).await)
 }
 
 #[tauri::command]
@@ -188,7 +193,7 @@ pub async fn focus_provider(
     let state_clone = state.inner().clone();
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(std::time::Duration::from_millis(1800)).await;
-        let _ = refresh_snapshot_internal(&app_clone, &state_clone).await;
+        let _ = refresh_snapshot_internal(&app_clone, &state_clone, false).await;
     });
 
     Ok(())
@@ -210,7 +215,7 @@ pub async fn set_autostart(
         let mut guard = state.inner.write().await;
         guard.settings = updated_settings;
     }
-    Ok(refresh_snapshot_internal(&app, &state).await)
+    Ok(refresh_snapshot_internal(&app, &state, false).await)
 }
 
 #[tauri::command]
@@ -232,7 +237,7 @@ pub async fn set_claude_hooks(
         let mut guard = state.inner.write().await;
         guard.settings = updated_settings;
     }
-    Ok(refresh_snapshot_internal(&app, &state).await)
+    Ok(refresh_snapshot_internal(&app, &state, false).await)
 }
 
 #[tauri::command]

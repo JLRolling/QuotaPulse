@@ -68,9 +68,17 @@ pub fn run() {
     let claude_hooks_enabled = initial_settings.claude_hooks_enabled;
     let initial_locale = io::win_locale::detect_windows_ui_locale();
     let shared_state = SharedState::default();
+    let seed_roots = io::fs_probe::env_detection_roots();
+    let seed_detected =
+        domain::detector::detect_installed_providers(&io::fs_probe::WindowsFsProbe, &seed_roots);
+    let seed_providers = app_data_dir()
+        .map(|d| io::providers::collect_cached_seed(&seed_detected, &d.join("events")))
+        .unwrap_or_default();
     {
         let mut guard = shared_state.inner.blocking_write();
         guard.app_version = env!("CARGO_PKG_VERSION").to_string();
+        guard.detected_count = seed_providers.len() as u32;
+        guard.providers = seed_providers;
         guard.settings = initial_settings;
         guard.theme = io::win_theme::read_windows_theme_tokens();
         guard.locale = initial_locale.clone();
@@ -159,7 +167,7 @@ pub fn run() {
                         ((interval_secs * 1000) / TASKBAR_WATCH_INTERVAL_MS).max(1);
 
                     if tick_count.is_multiple_of(ticks_per_refresh) {
-                        let _ = refresh_snapshot_internal(&app_handle, &poll_state).await;
+                        let _ = refresh_snapshot_internal(&app_handle, &poll_state, false).await;
                     } else {
                         let flyout = app_handle.get_webview_window(FLYOUT_WINDOW_LABEL);
                         let snap = poll_state.inner.read().await.clone();
