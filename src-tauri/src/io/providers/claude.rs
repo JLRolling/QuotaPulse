@@ -1,11 +1,14 @@
 use std::collections::HashSet;
+use std::env;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
-use serde::Deserialize;
+use chrono::DateTime;
+use serde::{Deserialize, Serialize};
 
+use crate::config::constants::WORKING_STATE_TTL_SECS;
 use crate::config::settings::app_data_dir;
 use crate::domain::attention::{evaluate_attention_state, AttentionSignals};
 use crate::domain::detector::DetectionRoots;
@@ -19,11 +22,20 @@ pub struct ClaudeAdapter;
 
 const QUOTAPULSE_HOOK_MARKER: &str = "QuotaPulse\\hooks";
 const OAUTH_USAGE_URL: &str = "https://api.anthropic.com/api/oauth/usage";
-const OAUTH_CACHE_TTL: Duration = Duration::from_secs(60);
+const OAUTH_CACHE_TTL: Duration = Duration::from_secs(240);
+const OAUTH_ERROR_BACKOFF: Duration = Duration::from_secs(300);
+const STATUSLINE_STALE_SECS: i64 = 600;
 
 struct OAuthCache {
-    fetched_at: Instant,
-    quota: Option<ParsedQuota>,
+    next_fetch_after: Instant,
+    last_good: Option<ParsedQuota>,
+    stale: bool,
+    hydrated: bool,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct PersistedOAuthCache {
+    quota: ParsedQuota,
 }
 
 static CLAUDE_OAUTH_CACHE: Mutex<Option<OAuthCache>> = Mutex::new(None);
@@ -38,77 +50,226 @@ struct ClaudeCredentialsFile {
 struct ClaudeOAuthToken {
     #[serde(rename = "accessToken")]
     access_token: Option<String>,
+    #[serde(rename = "expiresAt")]
+    expires_at: Option<serde_json::Value>,
 }
 
-fn query_claude_oauth_usage_cached(
-    roots: &DetectionRoots,
-    now_unix_secs: i64,
-) -> Option<ParsedQuota> {
-    {
-        let guard = CLAUDE_OAUTH_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(cached) = guard.as_ref() {
-            if cached.fetched_at.elapsed() < OAUTH_CACHE_TTL {
-                return cached.quota.clone();
-            }
-        }
-    }
-
-    let cred_path = roots.user_profile.join(r".claude\.credentials.json");
-    let token = fs::read_to_string(cred_path)
-        .ok()
-        .and_then(|raw| serde_json::from_str::<ClaudeCredentialsFile>(&raw).ok())
-        .and_then(|c| c.claude_ai_oauth)
-        .and_then(|o| o.access_token)
-        .filter(|t| !t.trim().is_empty());
-
-    let quota = token.and_then(|access_token| {
-        let client = reqwest::blocking::Client::builder()
-            .timeout(Duration::from_secs(3))
-            .build()
-            .ok()?;
-        let resp = client
-            .get(OAUTH_USAGE_URL)
-            .header("Authorization", format!("Bearer {access_token}"))
-            .header("anthropic-beta", "oauth-2025-04-20")
-            .header("User-Agent", "QuotaPulse/0.2")
-            .send()
-            .ok()?;
-        if !resp.status().is_success() {
-            return None;
-        }
-        let body = resp.text().ok()?;
-        parse_claude_oauth_usage(&body, now_unix_secs).ok()
-    });
-
-    let mut guard = CLAUDE_OAUTH_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    *guard = Some(OAuthCache {
-        fetched_at: Instant::now(),
-        quota: quota.clone(),
-    });
-    quota
-}
-
-#[derive(Debug, Deserialize)]
-struct ClaudeAttentionEvent {
-    needs_input_at: Option<i64>,
-    stopped_at: Option<i64>,
+fn claude_config_dir(roots: &DetectionRoots) -> PathBuf {
+    env::var_os("CLAUDE_CONFIG_DIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| roots.user_profile.join(".claude"))
 }
 
 fn events_dir() -> Option<PathBuf> {
     app_data_dir().map(|d| d.join("events"))
 }
 
-fn read_attention_event() -> (Option<i64>, Option<i64>) {
+fn file_mtime_secs(path: &Path) -> Option<i64> {
+    fs::metadata(path)
+        .ok()?
+        .modified()
+        .ok()?
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .map(|d| d.as_secs() as i64)
+}
+
+fn load_persisted_oauth_cache() -> Option<ParsedQuota> {
+    let path = events_dir()?.join("claude_oauth_cache.json");
+    let raw = fs::read_to_string(path).ok()?;
+    let clean = raw.trim_start_matches('\u{feff}');
+    serde_json::from_str::<PersistedOAuthCache>(clean)
+        .ok()
+        .map(|entry| entry.quota)
+}
+
+fn save_persisted_oauth_cache(quota: &ParsedQuota) {
+    let Some(dir) = events_dir() else {
+        return;
+    };
+    if fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    let path = dir.join("claude_oauth_cache.json");
+    let tmp = dir.join("claude_oauth_cache.json.tmp");
+    if let Ok(json) = serde_json::to_string(&PersistedOAuthCache {
+        quota: quota.clone(),
+    }) {
+        if fs::write(&tmp, json).is_ok() {
+            let _ = fs::rename(&tmp, &path);
+        }
+    }
+}
+
+fn token_is_expired(expires_at: Option<&serde_json::Value>, now_unix_secs: i64) -> bool {
+    let Some(val) = expires_at else {
+        return false;
+    };
+    if let Some(num) = val.as_i64() {
+        let secs = if num > 10_000_000_000 {
+            num / 1000
+        } else {
+            num
+        };
+        return secs <= now_unix_secs + 30;
+    }
+    if let Some(s) = val.as_str() {
+        if let Ok(dt) = DateTime::parse_from_rfc3339(s) {
+            return dt.timestamp() <= now_unix_secs + 30;
+        }
+    }
+    false
+}
+
+fn mark_stale(mut quota: ParsedQuota) -> ParsedQuota {
+    quota.data_source = "claude-oauth-stale".to_string();
+    quota
+}
+
+enum OAuthFetchOutcome {
+    Success(ParsedQuota),
+    Backoff(Duration),
+}
+
+fn query_claude_oauth_usage_cached(
+    roots: &DetectionRoots,
+    now_unix_secs: i64,
+) -> Option<ParsedQuota> {
+    let now_inst = Instant::now();
+    let last_good_snapshot = {
+        let mut guard = CLAUDE_OAUTH_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        let state = guard.get_or_insert_with(|| OAuthCache {
+            next_fetch_after: now_inst,
+            last_good: None,
+            stale: false,
+            hydrated: false,
+        });
+        if !state.hydrated {
+            state.hydrated = true;
+            if state.last_good.is_none() {
+                state.last_good = load_persisted_oauth_cache();
+                if state.last_good.is_some() {
+                    state.stale = true;
+                }
+            }
+        }
+        if now_inst < state.next_fetch_after {
+            return state
+                .last_good
+                .clone()
+                .map(|q| if state.stale { mark_stale(q) } else { q });
+        }
+        state.last_good.clone()
+    };
+
+    let config_dir = claude_config_dir(roots);
+    let cred_path = config_dir.join(".credentials.json");
+    let oauth_token = fs::read_to_string(cred_path)
+        .ok()
+        .and_then(|raw| {
+            serde_json::from_str::<ClaudeCredentialsFile>(raw.trim_start_matches('\u{feff}')).ok()
+        })
+        .and_then(|c| c.claude_ai_oauth);
+
+    let outcome = match oauth_token {
+        Some(tok)
+            if !token_is_expired(tok.expires_at.as_ref(), now_unix_secs)
+                && tok
+                    .access_token
+                    .as_deref()
+                    .is_some_and(|t| !t.trim().is_empty()) =>
+        {
+            let access_token = tok.access_token.unwrap_or_default();
+            let client = reqwest::blocking::Client::builder()
+                .timeout(Duration::from_secs(4))
+                .build();
+            match client.and_then(|c| {
+                c.get(OAUTH_USAGE_URL)
+                    .header("Authorization", format!("Bearer {access_token}"))
+                    .header("anthropic-beta", "oauth-2025-04-20")
+                    .header(
+                        "User-Agent",
+                        concat!("QuotaPulse/", env!("CARGO_PKG_VERSION")),
+                    )
+                    .send()
+            }) {
+                Ok(resp) if resp.status().is_success() => match resp.text() {
+                    Ok(body) => match parse_claude_oauth_usage(&body, now_unix_secs) {
+                        Ok(parsed) => OAuthFetchOutcome::Success(parsed),
+                        Err(_) => OAuthFetchOutcome::Backoff(OAUTH_ERROR_BACKOFF),
+                    },
+                    Err(_) => OAuthFetchOutcome::Backoff(OAUTH_ERROR_BACKOFF),
+                },
+                Ok(resp) => {
+                    let retry_secs = resp
+                        .headers()
+                        .get("retry-after")
+                        .and_then(|v| v.to_str().ok())
+                        .and_then(|s| s.trim().parse::<u64>().ok())
+                        .map(|s| s.clamp(300, 900))
+                        .unwrap_or(OAUTH_ERROR_BACKOFF.as_secs());
+                    OAuthFetchOutcome::Backoff(Duration::from_secs(retry_secs))
+                }
+                Err(_) => OAuthFetchOutcome::Backoff(OAUTH_ERROR_BACKOFF),
+            }
+        }
+        _ => OAuthFetchOutcome::Backoff(OAUTH_ERROR_BACKOFF),
+    };
+
+    let mut guard = CLAUDE_OAUTH_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let state = guard.get_or_insert_with(|| OAuthCache {
+        next_fetch_after: Instant::now(),
+        last_good: last_good_snapshot.clone(),
+        stale: true,
+        hydrated: true,
+    });
+
+    match outcome {
+        OAuthFetchOutcome::Success(parsed) => {
+            save_persisted_oauth_cache(&parsed);
+            state.last_good = Some(parsed.clone());
+            state.stale = false;
+            state.next_fetch_after = Instant::now() + OAUTH_CACHE_TTL;
+            Some(parsed)
+        }
+        OAuthFetchOutcome::Backoff(delay) => {
+            state.stale = true;
+            state.next_fetch_after = Instant::now() + delay;
+            state.last_good.clone().map(mark_stale)
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct ClaudeAttentionEvent {
+    needs_input_at: Option<i64>,
+    stopped_at: Option<i64>,
+    working_at: Option<i64>,
+}
+
+fn read_attention_event() -> (Option<i64>, Option<i64>, Option<i64>) {
     let Some(path) = events_dir().map(|d| d.join("claude_attention.json")) else {
-        return (None, None);
+        return (None, None, None);
     };
     let Ok(raw) = fs::read_to_string(path) else {
-        return (None, None);
+        return (None, None, None);
     };
-    match serde_json::from_str::<ClaudeAttentionEvent>(&raw) {
-        Ok(ev) => (ev.needs_input_at, ev.stopped_at),
-        Err(_) => (None, None),
+    let clean = raw.trim_start_matches('\u{feff}');
+    match serde_json::from_str::<ClaudeAttentionEvent>(clean) {
+        Ok(ev) => (ev.needs_input_at, ev.stopped_at, ev.working_at),
+        Err(_) => (None, None, None),
     }
+}
+
+fn read_fresh_statusline(now_unix_secs: i64) -> Option<ParsedQuota> {
+    let path = events_dir()?.join("claude_statusline.json");
+    let mtime = file_mtime_secs(&path)?;
+    if now_unix_secs.saturating_sub(mtime) > STATUSLINE_STALE_SECS {
+        return None;
+    }
+    let raw = fs::read_to_string(path).ok()?;
+    parse_claude_statusline(raw.trim_start_matches('\u{feff}'), now_unix_secs).ok()
 }
 
 impl ProviderAdapter for ClaudeAdapter {
@@ -122,22 +283,31 @@ impl ProviderAdapter for ClaudeAdapter {
         running_procs: &HashSet<String>,
         now_unix_secs: i64,
     ) -> ProviderSnapshot {
-        let parsed = events_dir()
-            .map(|d| d.join("claude_statusline.json"))
-            .and_then(|p| fs::read_to_string(p).ok())
-            .and_then(|raw| parse_claude_statusline(&raw, now_unix_secs).ok())
+        let parsed = read_fresh_statusline(now_unix_secs)
             .or_else(|| query_claude_oauth_usage_cached(roots, now_unix_secs))
             .unwrap_or_else(|| build_local_activity_fallback(ProviderId::ClaudeCode, "local-logs"));
 
-        let (needs_at, stopped_at) = read_attention_event();
-        let projects_dir = roots.user_profile.join(r".claude\projects");
-        let last_activity_at = latest_mtime_secs(&projects_dir, 3);
-        let process_running = has_running_process(running_procs, &["claude.exe"]);
+        let (needs_at, stopped_at, working_at) = read_attention_event();
+        let config_dir = claude_config_dir(roots);
+        let projects_mtime = latest_mtime_secs(&config_dir.join("projects"), 5);
+        let sessions_mtime = latest_mtime_secs(&config_dir.join("sessions"), 2);
+        let last_activity_at = match (projects_mtime, sessions_mtime) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (a, b) => a.or(b),
+        };
+        let recent_activity = last_activity_at
+            .into_iter()
+            .chain(working_at)
+            .max()
+            .is_some_and(|t| now_unix_secs.saturating_sub(t) <= WORKING_STATE_TTL_SECS);
+        let process_running = has_running_process(running_procs, &["claude.exe"])
+            || (recent_activity && has_running_process(running_procs, &["node.exe"]));
 
         let attention = evaluate_attention_state(
             &AttentionSignals {
                 hook_needs_input_at: needs_at,
                 hook_stopped_at: stopped_at,
+                hook_working_at: working_at,
                 last_activity_at,
                 process_running,
             },
@@ -152,12 +322,12 @@ impl ProviderAdapter for ClaudeAdapter {
             weekly_percent: parsed.weekly_percent,
             windows: parsed.windows,
             data_source: parsed.data_source,
-            can_focus_window: process_running,
+            can_focus_window: process_running || recent_activity,
         }
     }
 }
 
-fn ps_single_quote_escape(path: &std::path::Path) -> String {
+fn ps_single_quote_escape(path: &Path) -> String {
     path.display().to_string().replace('\'', "''")
 }
 
@@ -198,8 +368,11 @@ fn remove_hook_entry(hooks_obj: &mut serde_json::Map<String, serde_json::Value>,
 
 /// Safely merges or removes QuotaPulse hooks in `~/.claude/settings.json` with one-time `.bak` preservation.
 pub fn configure_claude_hooks(enabled: bool) -> Result<(), String> {
-    let home = dirs::home_dir().ok_or_else(|| "cannot resolve user home directory".to_string())?;
-    let claude_dir = home.join(".claude");
+    let claude_dir = env::var_os("CLAUDE_CONFIG_DIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| dirs::home_dir().map(|h| h.join(".claude")))
+        .ok_or_else(|| "cannot resolve Claude config directory".to_string())?;
     if !claude_dir.exists() {
         return Err("Claude Code directory ~/.claude not found".to_string());
     }
@@ -216,7 +389,8 @@ pub fn configure_claude_hooks(enabled: bool) -> Result<(), String> {
     let mut root: serde_json::Value = if settings_path.exists() {
         let raw = fs::read_to_string(&settings_path)
             .map_err(|e| format!("failed to read settings.json: {e}"))?;
-        serde_json::from_str(&raw).map_err(|e| format!("invalid settings.json: {e}"))?
+        serde_json::from_str(raw.trim_start_matches('\u{feff}'))
+            .map_err(|e| format!("invalid settings.json: {e}"))?
     } else {
         serde_json::json!({})
     };
@@ -237,13 +411,40 @@ pub fn configure_claude_hooks(enabled: bool) -> Result<(), String> {
         let status_target = events.join("claude_statusline.json");
         let attention_target = events.join("claude_attention.json");
 
+        // Write UTF-8 without BOM so PowerShell 5.1 does not break strict JSON parsers.
         let ps_status = format!(
-            "$raw = [Console]::In.ReadToEnd(); if ($raw) {{ Set-Content -Path '{}' -Value $raw -Encoding UTF8 }}",
+            "$raw = [Console]::In.ReadToEnd()\n\
+if ($raw) {{\n\
+  $enc = New-Object System.Text.UTF8Encoding $false\n\
+  [System.IO.File]::WriteAllText('{}', $raw, $enc)\n\
+}}\n",
             ps_single_quote_escape(&status_target)
         );
-        // Compatible with Windows PowerShell 5.1 (uses PSCustomObject instead of -AsHashtable).
         let ps_attention = format!(
-            "param([string]$Kind)\n$now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()\n$path = '{}'\n$cur = New-Object PSObject\nif (Test-Path $path) {{\n  try {{ $loaded = Get-Content $path -Raw | ConvertFrom-Json; if ($loaded) {{ $cur = $loaded }} }} catch {{}}\n}}\nif ($Kind -eq 'needs_input') {{\n  $cur | Add-Member -MemberType NoteProperty -Name 'needs_input_at' -Value $now -Force\n}} else {{\n  $cur | Add-Member -MemberType NoteProperty -Name 'stopped_at' -Value $now -Force\n}}\n$cur | ConvertTo-Json | Set-Content -Path $path -Encoding UTF8\n",
+            "param([string]$Kind)\n\
+$raw = [Console]::In.ReadToEnd()\n\
+$payload = $null\n\
+if ($raw) {{ try {{ $payload = $raw | ConvertFrom-Json }} catch {{}} }}\n\
+if ($Kind -eq 'needs_input') {{\n\
+  $ntype = if ($payload -and $payload.PSObject.Properties['notification_type']) {{ [string]$payload.notification_type }} else {{ '' }}\n\
+  if ($ntype -ne 'permission_prompt' -and $ntype -ne 'elicitation_dialog') {{ exit 0 }}\n\
+}}\n\
+$now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()\n\
+$path = '{}'\n\
+$cur = New-Object PSObject\n\
+if (Test-Path $path) {{\n\
+  try {{ $loaded = (Get-Content $path -Raw).TrimStart([char]0xFEFF) | ConvertFrom-Json; if ($loaded) {{ $cur = $loaded }} }} catch {{}}\n\
+}}\n\
+if ($Kind -eq 'needs_input') {{\n\
+  $cur | Add-Member -MemberType NoteProperty -Name 'needs_input_at' -Value $now -Force\n\
+}} elseif ($Kind -eq 'working') {{\n\
+  $cur | Add-Member -MemberType NoteProperty -Name 'working_at' -Value $now -Force\n\
+}} else {{\n\
+  $cur | Add-Member -MemberType NoteProperty -Name 'stopped_at' -Value $now -Force\n\
+}}\n\
+$json = $cur | ConvertTo-Json\n\
+$enc = New-Object System.Text.UTF8Encoding $false\n\
+[System.IO.File]::WriteAllText($path, $json, $enc)\n",
             ps_single_quote_escape(&attention_target)
         );
 
@@ -288,6 +489,16 @@ pub fn configure_claude_hooks(enabled: bool) -> Result<(), String> {
                 attention_script.display()
             ),
         );
+        for work_event in ["UserPromptSubmit", "PreToolUse", "PostToolUse"] {
+            upsert_hook_entry(
+                hooks,
+                work_event,
+                format!(
+                    "powershell -NoProfile -ExecutionPolicy Bypass -File \"{}\" -Kind working",
+                    attention_script.display()
+                ),
+            );
+        }
     } else {
         if obj
             .get("statusLine")
@@ -296,8 +507,15 @@ pub fn configure_claude_hooks(enabled: bool) -> Result<(), String> {
             obj.remove("statusLine");
         }
         if let Some(hooks) = obj.get_mut("hooks").and_then(|v| v.as_object_mut()) {
-            remove_hook_entry(hooks, "Notification");
-            remove_hook_entry(hooks, "Stop");
+            for event_name in [
+                "Notification",
+                "Stop",
+                "UserPromptSubmit",
+                "PreToolUse",
+                "PostToolUse",
+            ] {
+                remove_hook_entry(hooks, event_name);
+            }
         }
     }
 

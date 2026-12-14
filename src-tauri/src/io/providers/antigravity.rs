@@ -238,6 +238,7 @@ impl ProviderAdapter for AntigravityAdapter {
             &AttentionSignals {
                 hook_needs_input_at: needs_input_at,
                 hook_stopped_at: None,
+                hook_working_at: None,
                 last_activity_at,
                 process_running,
             },

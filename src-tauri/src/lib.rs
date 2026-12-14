@@ -46,6 +46,10 @@ pub fn build_specta_registry() -> Builder<tauri::Wry> {
 
 /// Runs the Tauri v2 application lifecycle and exports `src/bindings.ts` in debug builds.
 pub fn run() {
+    if !io::win_single_instance::acquire_or_activate_existing() {
+        return;
+    }
+
     let builder = build_specta_registry();
 
     #[cfg(debug_assertions)]
@@ -58,6 +62,7 @@ pub fn run() {
         .map(|d| load_settings_from(&d.join("settings.json")))
         .unwrap_or_default();
 
+    let claude_hooks_enabled = initial_settings.claude_hooks_enabled;
     let initial_locale = io::win_locale::detect_windows_ui_locale();
     let shared_state = SharedState::default();
     {
@@ -65,6 +70,14 @@ pub fn run() {
         guard.settings = initial_settings;
         guard.theme = io::win_theme::read_windows_theme_tokens();
         guard.locale = initial_locale.clone();
+    }
+
+    if claude_hooks_enabled {
+        tauri::async_runtime::spawn(async {
+            let _ =
+                tokio::task::spawn_blocking(|| io::providers::claude::configure_claude_hooks(true))
+                    .await;
+        });
     }
 
     tauri::Builder::default()
@@ -149,27 +162,31 @@ pub fn run() {
                         io::win_taskbar_strip::update_taskbar_strip(&snap, flyout.as_ref());
                     }
 
-                    if let Some(current_theme) = io::win_theme::try_read_windows_theme_tokens() {
-                        if current_theme != last_theme {
-                            last_theme = current_theme.clone();
-                            if let Some(flyout) = app_handle.get_webview_window(FLYOUT_WINDOW_LABEL)
-                            {
-                                io::win_theme::apply_clear_glass_effect(
-                                    &flyout,
-                                    current_theme.is_dark,
+                    if tick_count.is_multiple_of(6) {
+                        if let Some(current_theme) = io::win_theme::try_read_windows_theme_tokens()
+                        {
+                            if current_theme != last_theme {
+                                last_theme = current_theme.clone();
+                                if let Some(flyout) =
+                                    app_handle.get_webview_window(FLYOUT_WINDOW_LABEL)
+                                {
+                                    io::win_theme::apply_clear_glass_effect(
+                                        &flyout,
+                                        current_theme.is_dark,
+                                    );
+                                }
+                                let updated_snap = {
+                                    let mut guard = poll_state.inner.write().await;
+                                    guard.theme = current_theme.clone();
+                                    guard.clone()
+                                };
+                                let flyout = app_handle.get_webview_window(FLYOUT_WINDOW_LABEL);
+                                io::win_taskbar_strip::update_taskbar_strip(
+                                    &updated_snap,
+                                    flyout.as_ref(),
                                 );
+                                let _ = current_theme.emit(&app_handle);
                             }
-                            let updated_snap = {
-                                let mut guard = poll_state.inner.write().await;
-                                guard.theme = current_theme.clone();
-                                guard.clone()
-                            };
-                            let flyout = app_handle.get_webview_window(FLYOUT_WINDOW_LABEL);
-                            io::win_taskbar_strip::update_taskbar_strip(
-                                &updated_snap,
-                                flyout.as_ref(),
-                            );
-                            let _ = current_theme.emit(&app_handle);
                         }
                     }
 

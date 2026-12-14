@@ -185,13 +185,28 @@ pub fn focus_provider_window(provider: ProviderId) -> Result<(), String> {
             "Code.exe",
             "wezterm-gui.exe",
             "alacritty.exe",
-            "powershell.exe",
+            "Warp.exe",
+            "tabby.exe",
+            "ghostty.exe",
+            "OpenConsole.exe",
+            "cmd.exe",
             "pwsh.exe",
+            "powershell.exe",
+            "Claude.exe",
         ],
+    };
+
+    let preferred_pids = match provider {
+        ProviderId::ClaudeCode => collect_ancestor_pids("claude.exe"),
+        ProviderId::CodexCli => collect_ancestor_pids("codex.exe"),
+        ProviderId::GeminiCli => collect_ancestor_pids("gemini.exe"),
+        _ => HashSet::new(),
     };
 
     struct SearchCtx<'a> {
         targets: &'a [&'a str],
+        preferred_pids: &'a HashSet<u32>,
+        preferred_matched: Option<HWND>,
         matched: Option<HWND>,
     }
 
@@ -226,26 +241,34 @@ pub fn focus_provider_window(provider: ProviderId) -> Result<(), String> {
         if pid == 0 {
             return BOOL(1);
         }
-        if let Ok(proc_handle) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
-            let mut buf = [0u16; 512];
-            let mut size = buf.len() as u32;
-            let ok = QueryFullProcessImageNameW(
-                proc_handle,
-                PROCESS_NAME_WIN32,
-                PWSTR(buf.as_mut_ptr()),
-                &mut size,
-            );
-            let _ = CloseHandle(proc_handle);
-            if ok.is_ok() {
-                let path = String::from_utf16_lossy(&buf[..size as usize]);
-                if let Some(file_name) = path.rsplit('\\').next() {
-                    if ctx
-                        .targets
-                        .iter()
-                        .any(|t| file_name.eq_ignore_ascii_case(t))
-                    {
-                        ctx.matched = Some(hwnd);
-                        return BOOL(0);
+        if ctx.preferred_pids.contains(&pid) {
+            ctx.preferred_matched = Some(hwnd);
+            return BOOL(0);
+        }
+        if ctx.matched.is_none() {
+            if let Ok(proc_handle) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
+                let mut buf = [0u16; 512];
+                let mut size = buf.len() as u32;
+                let ok = QueryFullProcessImageNameW(
+                    proc_handle,
+                    PROCESS_NAME_WIN32,
+                    PWSTR(buf.as_mut_ptr()),
+                    &mut size,
+                );
+                let _ = CloseHandle(proc_handle);
+                if ok.is_ok() {
+                    let path = String::from_utf16_lossy(&buf[..size as usize]);
+                    if let Some(file_name) = path.rsplit('\\').next() {
+                        if ctx
+                            .targets
+                            .iter()
+                            .any(|t| file_name.eq_ignore_ascii_case(t))
+                        {
+                            ctx.matched = Some(hwnd);
+                            if ctx.preferred_pids.is_empty() {
+                                return BOOL(0);
+                            }
+                        }
                     }
                 }
             }
@@ -255,6 +278,8 @@ pub fn focus_provider_window(provider: ProviderId) -> Result<(), String> {
 
     let mut ctx = SearchCtx {
         targets,
+        preferred_pids: &preferred_pids,
+        preferred_matched: None,
         matched: None,
     };
 
@@ -263,7 +288,7 @@ pub fn focus_provider_window(provider: ProviderId) -> Result<(), String> {
             Some(enum_cb),
             LPARAM((&mut ctx as *mut SearchCtx<'_>) as isize),
         );
-        if let Some(hwnd) = ctx.matched {
+        if let Some(hwnd) = ctx.preferred_matched.or(ctx.matched) {
             if IsIconic(hwnd).as_bool() {
                 let _ = ShowWindow(hwnd, SW_RESTORE);
             }
@@ -296,4 +321,59 @@ pub fn focus_provider_window(provider: ProviderId) -> Result<(), String> {
 #[cfg(not(windows))]
 pub fn focus_provider_window(_provider: ProviderId) -> Result<(), String> {
     Ok(())
+}
+
+#[cfg(windows)]
+fn collect_ancestor_pids(target_exe: &str) -> HashSet<u32> {
+    use std::collections::HashMap;
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        TH32CS_SNAPPROCESS,
+    };
+
+    let mut parents: HashMap<u32, u32> = HashMap::new();
+    let mut seeds: Vec<u32> = Vec::new();
+    unsafe {
+        let Ok(snapshot) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
+            return HashSet::new();
+        };
+        let mut entry = PROCESSENTRY32W {
+            dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+            ..Default::default()
+        };
+        if Process32FirstW(snapshot, &mut entry).is_ok() {
+            loop {
+                let len = entry
+                    .szExeFile
+                    .iter()
+                    .position(|&c| c == 0)
+                    .unwrap_or(entry.szExeFile.len());
+                let name = String::from_utf16_lossy(&entry.szExeFile[..len]);
+                parents.insert(entry.th32ProcessID, entry.th32ParentProcessID);
+                if name.eq_ignore_ascii_case(target_exe) {
+                    seeds.push(entry.th32ProcessID);
+                }
+                if Process32NextW(snapshot, &mut entry).is_err() {
+                    break;
+                }
+            }
+        }
+        let _ = CloseHandle(snapshot);
+    }
+
+    let mut ancestors = HashSet::new();
+    for seed in seeds {
+        let mut cur = seed;
+        for _ in 0..8 {
+            ancestors.insert(cur);
+            match parents.get(&cur).copied() {
+                Some(parent) if parent != 0 && parent != cur && !ancestors.contains(&parent) => {
+                    cur = parent;
+                }
+                _ => break,
+            }
+        }
+    }
+    ancestors
 }

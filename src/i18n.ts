@@ -17,6 +17,11 @@ export interface UiDictionary {
     emptyScanAgain: string;
     emptyScanning: string;
     localFallback: string;
+    cachedBadge: string;
+    focusActionHint: (name: string) => string;
+    settingErrorPrefix: string;
+    focusErrorPrefix: string;
+    progressAria: (label: string, percentText: string) => string;
     windowLabel: (raw: string) => string;
     resetLabel: (raw: string) => string;
 }
@@ -51,6 +56,11 @@ const EN_DICT: UiDictionary = {
     emptyScanAgain: "Scan again",
     emptyScanning: "Scanning...",
     localFallback: "Local",
+    cachedBadge: "Cached",
+    focusActionHint: (name) => `Focus ${name} window`,
+    settingErrorPrefix: "Setting update failed",
+    focusErrorPrefix: "Unable to focus window",
+    progressAria: (label, percentText) => `${label}: ${percentText}`,
     windowLabel: (raw) => raw,
     resetLabel: (raw) => raw,
 };
@@ -75,6 +85,11 @@ const PL_DICT: UiDictionary = {
     emptyScanAgain: "Skanuj ponownie",
     emptyScanning: "Skanowanie...",
     localFallback: "Lokalny",
+    cachedBadge: "Z cache",
+    focusActionHint: (name) => `Przejdź do okna ${name}`,
+    settingErrorPrefix: "Nie udało się zapisać ustawienia",
+    focusErrorPrefix: "Nie można aktywować okna",
+    progressAria: (label, percentText) => `${label}: ${percentText}`,
     windowLabel: (raw) =>
         raw
             .replace(/\b7d Weekly\b/g, "7d Tygodniowy")
@@ -83,6 +98,7 @@ const PL_DICT: UiDictionary = {
     resetLabel: (raw) => {
         if (raw === "Local") return "Lokalny";
         if (raw === "Ready") return "Gotowy";
+        if (raw === "Resetting") return "Resetowanie";
         return raw.replace(
             /^(Mon|Tue|Wed|Thu|Fri|Sat|Sun)\b/,
             (day) => WEEKDAY_PL[day] ?? day,

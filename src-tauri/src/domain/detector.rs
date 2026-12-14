@@ -28,7 +28,9 @@ fn is_provider_installed(id: ProviderId, probe: &dyn FsProbe, roots: &DetectionR
     match id {
         ProviderId::ClaudeCode => {
             probe.find_in_path("claude.exe").is_some()
+                || probe.find_in_path("claude.cmd").is_some()
                 || probe.exists(&roots.user_profile.join(r".local\bin\claude.exe"))
+                || probe.exists(&roots.roaming_app_data.join(r"npm\claude.cmd"))
                 || probe.exists(&roots.user_profile.join(".claude"))
         }
         ProviderId::Antigravity => {
@@ -144,5 +146,20 @@ mod tests {
 
         let detected = detect_installed_providers(&probe, &test_roots());
         assert_eq!(detected, vec![ProviderId::Antigravity]);
+    }
+
+    #[test]
+    fn detects_npm_claude_cmd_installations() {
+        let mut paths = HashSet::new();
+        paths.insert(PathBuf::from(
+            r"C:\Users\tester\AppData\Roaming\npm\claude.cmd",
+        ));
+        let probe = MockFs {
+            existing_paths: paths,
+            binaries: HashSet::new(),
+        };
+
+        let detected = detect_installed_providers(&probe, &test_roots());
+        assert_eq!(detected, vec![ProviderId::ClaudeCode]);
     }
 }

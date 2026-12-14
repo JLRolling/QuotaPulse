@@ -1,6 +1,7 @@
 import { commands, events } from "./bindings";
 import type {
     AppSnapshot_Serialize,
+    ProviderId,
     ProviderSnapshot_Serialize,
     QuotaWindow_Serialize,
 } from "./bindings";
@@ -13,7 +14,11 @@ const root = document.getElementById("flyout-root") as HTMLElement;
 let current: AppSnapshot_Serialize | null = null;
 let settingsOpen = false;
 let scanning = false;
+let savingSetting = false;
+let errorBanner: string | null = null;
 let lastBlurredAt = 0;
+let previousAttention = new Map<ProviderId, string>();
+let liveAnnouncement = "";
 
 function formatAge(updatedUnixMs: number | null, t: UiDictionary): string {
     if (updatedUnixMs === null) return t.waitingForData;
@@ -24,40 +29,71 @@ function formatAge(updatedUnixMs: number | null, t: UiDictionary): string {
 }
 
 function statusTag(provider: ProviderSnapshot_Serialize, t: UiDictionary): HTMLElement {
+    const stale =
+        provider.dataSource === "claude-oauth-stale"
+            ? h("span", "stale-badge", t.cachedBadge)
+            : null;
+    let statusNode: HTMLElement;
     switch (provider.attention) {
         case "needsInput":
-            return h("span", "status status-attention", t.status.needsInput);
+            statusNode = h("span", "status status-attention", t.status.needsInput);
+            break;
         case "working":
-            return h("span", "status status-working", h("span", "working-dot"), t.status.working);
+            statusNode = h(
+                "span",
+                "status status-working",
+                h("span", "working-dot"),
+                t.status.working,
+            );
+            break;
         default:
-            return h("span", "status status-muted", t.status.idle);
+            statusNode = h("span", "status status-muted", t.status.idle);
+            break;
     }
+    return stale ? h("span", "provider-badges", stale, statusNode) : statusNode;
 }
 
 function quotaRow(window: QuotaWindow_Serialize, t: UiDictionary): HTMLElement {
+    const clamped = clampPercent(window.usedPercent);
     const fill = h("div", "bar-fill");
-    fill.style.width = `${clampPercent(window.usedPercent) ?? 0}%`;
+    fill.style.width = `${clamped ?? 0}%`;
     const barClass = window.kind === "short" ? "bar-short" : "bar-weekly";
+    const pctText = formatPercent(window.usedPercent);
+    const labelText = t.windowLabel(window.label);
+    const track = h("div", `flat-bar ${barClass}`, fill);
+    track.setAttribute("role", "progressbar");
+    track.setAttribute("aria-valuemin", "0");
+    track.setAttribute("aria-valuemax", "100");
+    track.setAttribute("aria-valuenow", clamped === null ? "0" : String(Math.round(clamped)));
+    track.setAttribute("aria-label", t.progressAria(labelText, pctText));
+
     return h(
         "div",
         "quota-row",
-        h("span", "quota-label", t.windowLabel(window.label)),
-        h("span", "quota-percent", formatPercent(window.usedPercent)),
-        h("div", `flat-bar ${barClass}`, fill),
-        h("span", "quota-reset", t.resetLabel(window.resetsLabel)),
+        h("span", "quota-label", labelText),
+        h("span", "quota-percent", pctText),
+        track,
+        h("span", "quota-reset", t.resetLabel(window.resetsLabel || t.localFallback)),
     );
 }
 
-function focusProvider(provider: ProviderSnapshot_Serialize): void {
-    void commands.focusProvider(provider.id).catch(() => undefined);
+function focusProvider(provider: ProviderSnapshot_Serialize, t: UiDictionary): void {
+    if (!provider.canFocusWindow) return;
+    errorBanner = null;
+    void commands.focusProvider(provider.id).catch((err) => {
+        const msg = err instanceof Error ? err.message : String(err);
+        errorBanner = `${t.focusErrorPrefix}: ${msg}`;
+        render();
+    });
 }
 
 function providerSection(provider: ProviderSnapshot_Serialize, t: UiDictionary): HTMLElement {
-    const sectionClass =
-        provider.attention === "working" ? "provider provider-working" : "provider";
+    const classes = ["provider"];
+    if (provider.attention === "working") classes.push("provider-working");
+    if (!provider.canFocusWindow) classes.push("is-static");
     const section = h(
         "section",
-        sectionClass,
+        classes.join(" "),
         h(
             "div",
             "provider-head",
@@ -71,15 +107,22 @@ function providerSection(provider: ProviderSnapshot_Serialize, t: UiDictionary):
         ),
         ...provider.windows.map((w) => quotaRow(w, t)),
     );
-    section.tabIndex = 0;
+    section.dataset.focusKey = `provider:${provider.id}`;
     section.setAttribute("role", "button");
-    section.addEventListener("click", () => focusProvider(provider));
-    section.addEventListener("keydown", (event) => {
-        if (event.key === "Enter" || event.key === " ") {
-            event.preventDefault();
-            focusProvider(provider);
-        }
-    });
+    section.setAttribute("aria-label", t.focusActionHint(provider.name));
+    if (provider.canFocusWindow) {
+        section.tabIndex = 0;
+        section.addEventListener("click", () => focusProvider(provider, t));
+        section.addEventListener("keydown", (event) => {
+            if (event.key === "Enter" || event.key === " ") {
+                event.preventDefault();
+                focusProvider(provider, t);
+            }
+        });
+    } else {
+        section.tabIndex = -1;
+        section.setAttribute("aria-disabled", "true");
+    }
     return section;
 }
 
@@ -91,9 +134,11 @@ function emptyStateSection(t: UiDictionary): HTMLElement {
     );
     refreshButton.type = "button";
     refreshButton.disabled = scanning;
+    refreshButton.dataset.focusKey = "refresh";
     refreshButton.addEventListener("click", () => {
         if (scanning) return;
         scanning = true;
+        errorBanner = null;
         render();
         void commands
             .refreshNow()
@@ -118,6 +163,7 @@ function emptyStateSection(t: UiDictionary): HTMLElement {
 }
 
 function checkbox(
+    key: string,
     label: string,
     checked: boolean,
     onChange: (enabled: boolean) => void,
@@ -125,12 +171,27 @@ function checkbox(
     const input = h("input");
     input.type = "checkbox";
     input.checked = checked;
+    input.disabled = savingSetting;
+    input.dataset.focusKey = key;
     input.addEventListener("change", () => onChange(input.checked));
     return h("label", "setting", input, h("span", undefined, label));
 }
 
 function applySnapshot(snapshot: AppSnapshot_Serialize): void {
     applyThemeTokens(snapshot.theme);
+    const { t } = getDictionary(snapshot.locale);
+    const announcements: string[] = [];
+    const nextMap = new Map<ProviderId, string>();
+    for (const p of snapshot.providers) {
+        nextMap.set(p.id, p.attention);
+        if (p.attention === "needsInput" && previousAttention.get(p.id) !== "needsInput") {
+            announcements.push(`${p.name}: ${t.status.needsInput}`);
+        }
+    }
+    previousAttention = nextMap;
+    if (announcements.length > 0) {
+        liveAnnouncement = announcements.join(". ");
+    }
     current = snapshot;
     render();
 }
@@ -138,19 +199,36 @@ function applySnapshot(snapshot: AppSnapshot_Serialize): void {
 function toggleSetting(
     action: (enabled: boolean) => Promise<AppSnapshot_Serialize>,
     enabled: boolean,
+    t: UiDictionary,
 ): void {
-    void action(enabled).then(applySnapshot).catch(() => undefined);
+    savingSetting = true;
+    errorBanner = null;
+    render();
+    void action(enabled)
+        .then((snap) => {
+            savingSetting = false;
+            applySnapshot(snap);
+        })
+        .catch((err) => {
+            savingSetting = false;
+            const msg = err instanceof Error ? err.message : String(err);
+            errorBanner = `${t.settingErrorPrefix}: ${msg}`;
+            render();
+        });
 }
 
 function settingsPanel(snapshot: AppSnapshot_Serialize, t: UiDictionary): HTMLElement {
     return h(
         "div",
         "settings",
-        checkbox(t.autostartLabel, snapshot.settings.autostartEnabled, (enabled) =>
-            toggleSetting((value) => commands.setAutostart(value), enabled),
+        checkbox("setting:autostart", t.autostartLabel, snapshot.settings.autostartEnabled, (enabled) =>
+            toggleSetting((value) => commands.setAutostart(value), enabled, t),
         ),
-        checkbox(t.claudeHooksLabel, snapshot.settings.claudeHooksEnabled, (enabled) =>
-            toggleSetting((value) => commands.setClaudeHooks(value), enabled),
+        checkbox(
+            "setting:claudeHooks",
+            t.claudeHooksLabel,
+            snapshot.settings.claudeHooksEnabled,
+            (enabled) => toggleSetting((value) => commands.setClaudeHooks(value), enabled, t),
         ),
     );
 }
@@ -158,6 +236,7 @@ function settingsPanel(snapshot: AppSnapshot_Serialize, t: UiDictionary): HTMLEl
 function header(snapshot: AppSnapshot_Serialize, t: UiDictionary): HTMLElement {
     const gear = h("button", "gear-button");
     gear.type = "button";
+    gear.dataset.focusKey = "gear";
     gear.title = t.settingsAria;
     gear.setAttribute("aria-label", t.settingsAria);
     gear.setAttribute("aria-expanded", String(settingsOpen));
@@ -176,18 +255,34 @@ function header(snapshot: AppSnapshot_Serialize, t: UiDictionary): HTMLElement {
 }
 
 function triggerRevealAnimation(): void {
-    root.classList.remove("is-reentering");
+    root.style.animation = "none";
     void root.offsetWidth;
-    root.classList.add("is-reentering");
+    root.style.animation = "";
 }
 
 function render(): void {
     if (current === null) return;
+    const activeFocusKey =
+        document.activeElement instanceof HTMLElement
+            ? document.activeElement.dataset.focusKey
+            : undefined;
+
     const { locale, t } = getDictionary(current.locale);
     document.documentElement.lang = locale;
+    root.tabIndex = -1;
+
     const footer = h("footer", "flyout-footer", formatAge(current.updatedUnixMs, t));
     footer.id = "updated-label";
-    const children: HTMLElement[] = [header(current, t)];
+
+    const liveRegion = h("div", "sr-only", liveAnnouncement);
+    liveRegion.setAttribute("aria-live", "polite");
+
+    const children: HTMLElement[] = [liveRegion, header(current, t)];
+    if (errorBanner) {
+        const alertBox = h("div", "inline-alert", errorBanner);
+        alertBox.setAttribute("role", "alert");
+        children.push(alertBox);
+    }
     if (settingsOpen) children.push(settingsPanel(current, t));
     if (current.providers.length === 0) {
         children.push(emptyStateSection(t));
@@ -196,6 +291,13 @@ function render(): void {
     }
     children.push(footer);
     root.replaceChildren(...children);
+
+    if (activeFocusKey) {
+        const restored = root.querySelector<HTMLElement>(
+            `[data-focus-key="${CSS.escape(activeFocusKey)}"]`,
+        );
+        restored?.focus();
+    }
 }
 
 function refreshAge(): void {
@@ -226,6 +328,7 @@ async function main(): Promise<void> {
     window.addEventListener("focus", () => {
         if (Date.now() - lastBlurredAt > 120) {
             triggerRevealAnimation();
+            root.focus({ preventScroll: true });
         }
     });
     document.addEventListener("keydown", (event) => {

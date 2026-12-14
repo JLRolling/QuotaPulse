@@ -11,13 +11,17 @@ pub const MAX_REFRESH_INTERVAL_SECS: u32 = 300;
 pub const TASKBAR_WATCH_INTERVAL_MS: u64 = 350;
 
 /// Time-to-live in seconds before a `Working` signal decays back to `Idle`.
-pub const WORKING_STATE_TTL_SECS: i64 = 45;
+pub const WORKING_STATE_TTL_SECS: i64 = 120;
 
 /// Time-to-live in seconds before a stale `NeedsInput` hook signal expires.
-pub const NEEDS_INPUT_TTL_SECS: i64 = 3600;
+pub const NEEDS_INPUT_TTL_SECS: i64 = 600;
 
 /// Windows taskbar window class name.
 pub const SHELL_TRAY_WND_CLASS: &str = "Shell_TrayWnd";
+
+/// Native layered child strip window class name and custom messages.
+pub const TASKBAR_STRIP_CLASS: &str = "QuotaPulse.Taskbar.Strip";
+pub const WM_APP_ACTIVATE_FLYOUT: u32 = 0x8002;
 
 /// Registry Run key path for Windows autostart.
 pub const WINDOWS_RUN_REG_PATH: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";

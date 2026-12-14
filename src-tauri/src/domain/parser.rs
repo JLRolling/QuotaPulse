@@ -1,10 +1,10 @@
 use chrono::{DateTime, Local};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::models::provider::{ProviderId, QuotaWindow, WindowKind};
 
 /// Parsed quota summary returned by pure provider payload parsers.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ParsedQuota {
     pub primary_percent: Option<f64>,
     pub weekly_percent: Option<f64>,
@@ -55,8 +55,9 @@ fn clamp_percent(value: f64) -> f64 {
 
 /// Parses Claude Code `statusline` JSON payload (`rate_limits.five_hour` and `seven_day`).
 pub fn parse_claude_statusline(raw: &str, now_unix_secs: i64) -> Result<ParsedQuota, String> {
+    let clean = raw.trim_start_matches('\u{feff}');
     let root: ClaudeStatuslineRoot =
-        serde_json::from_str(raw).map_err(|e| format!("invalid claude statusline json: {e}"))?;
+        serde_json::from_str(clean).map_err(|e| format!("invalid claude statusline json: {e}"))?;
     let limits = root
         .rate_limits
         .ok_or_else(|| "missing rate_limits object".to_string())?;
@@ -91,6 +92,10 @@ pub fn parse_claude_statusline(raw: &str, now_unix_secs: i64) -> Result<ParsedQu
                 .map(|ts| format_reset_label(ts, now_unix_secs, WindowKind::Weekly))
                 .unwrap_or_else(|| "--".to_string()),
         });
+    }
+
+    if windows.is_empty() {
+        return Err("claude statusline contained no quota windows".to_string());
     }
 
     Ok(ParsedQuota {
@@ -525,5 +530,15 @@ mod tests {
         assert_eq!(format_reset_countdown(1_000, 1_500), "Resetting");
         assert_eq!(format_reset_countdown(1_900, 1_000), "15m");
         assert_eq!(format_reset_countdown(8_280, 0), "2h 18m");
+    }
+
+    #[test]
+    fn strips_utf8_bom_and_rejects_empty_statusline() {
+        let bom_payload = "\u{feff}{\"rate_limits\":{\"five_hour\":{\"used_percentage\":42.0}}}";
+        let parsed = parse_claude_statusline(bom_payload, 1_000).expect("valid BOM statusline");
+        assert_eq!(parsed.primary_percent, Some(42.0));
+
+        let empty_payload = r#"{"rate_limits":{}}"#;
+        assert!(parse_claude_statusline(empty_payload, 1_000).is_err());
     }
 }
