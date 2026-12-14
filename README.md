@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/images/banner.jpg" alt="QuotaPulse — Minimalist Clear Glass Windows 11 Taskbar AI Quota Monitor" width="100%" />
+  <img src="docs/images/hero-banner.jpg" alt="QuotaPulse — Clear Glass Windows 11 Taskbar AI Quota Monitor" width="100%" />
 </p>
 
 <h1 align="center">
@@ -26,9 +26,14 @@
 
 ## Real Screenshots
 
-| Clear Glass Flyout + Taskbar Strip (`PL` / `EN`) | Native Transparent Taskbar Strip (`5h` + `7d`) |
+| Clear Glass Flyout (`Claude` + `Antigravity`) | Settings (`PL/EN` Auto-Locale &amp; Taskbar Alignment) |
 | :---: | :---: |
-| ![QuotaPulse Clear Glass Flyout and Taskbar](docs/images/preview-main.png) | ![QuotaPulse Taskbar Strip Close-Up](docs/images/preview-taskbar.png) |
+| <img src="docs/images/preview-flyout.png" alt="QuotaPulse Clear Glass Flyout Screenshot" width="380" /> | <img src="docs/images/preview-settings.png" alt="QuotaPulse Settings Screenshot" width="380" /> |
+
+<p align="center">
+  <strong>Native Transparent Taskbar Strip (<code>5h</code> % + stacked <code>5h</code> / <code>7d</code> bars + live activity pulse)</strong><br/><br/>
+  <img src="docs/images/preview-taskbar.png" alt="QuotaPulse Windows 11 Taskbar Strip" width="460" />
+</p>
 
 ---
 
