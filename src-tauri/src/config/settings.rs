@@ -18,6 +18,10 @@ pub enum TaskbarPlacement {
     BeforeTray,
 }
 
+fn default_auto_update() -> bool {
+    true
+}
+
 /// Persistent user preferences stored under `%LOCALAPPDATA%\QuotaPulse\settings.json`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Type)]
 #[serde(rename_all = "camelCase")]
@@ -27,6 +31,8 @@ pub struct AppSettings {
     pub refresh_interval_secs: u32,
     #[serde(default)]
     pub taskbar_placement: TaskbarPlacement,
+    #[serde(default = "default_auto_update")]
+    pub auto_update_enabled: bool,
 }
 
 impl Default for AppSettings {
@@ -36,6 +42,7 @@ impl Default for AppSettings {
             claude_hooks_enabled: false,
             refresh_interval_secs: DEFAULT_REFRESH_INTERVAL_SECS,
             taskbar_placement: TaskbarPlacement::Auto,
+            auto_update_enabled: true,
         }
     }
 }

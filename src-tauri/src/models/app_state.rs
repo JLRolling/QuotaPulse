@@ -18,6 +18,7 @@ pub struct UpdateInfo {
     pub download_url: String,
     pub release_url: String,
     pub is_installer: bool,
+    pub sha256: Option<String>,
 }
 
 /// Complete state payload pushed to both `pill` and `flyout` windows.
@@ -41,4 +42,5 @@ pub struct SharedState {
     pub refresh_lock: Arc<Mutex<()>>,
     pub last_flyout_hidden_ms: Arc<AtomicI64>,
     pub settings_open: Arc<AtomicBool>,
+    pub update_in_progress: Arc<AtomicBool>,
 }

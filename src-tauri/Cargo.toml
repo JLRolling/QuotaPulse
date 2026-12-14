@@ -1,6 +1,6 @@
 [package]
 name = "quotapulse"
-version = "0.2.5"
+version = "0.2.6"
 description = "Minimalist Windows 11 left-taskbar Clear Glass AI quota & attention monitor"
 edition = "2021"
 
@@ -24,6 +24,7 @@ chrono = { version = "0.4", features = ["clock"] }
 rusqlite = { version = "0.44", features = ["bundled"] }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls", "json"] }
 dirs = "6.0"
+sha2 = "0.11"
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62.2", features = [

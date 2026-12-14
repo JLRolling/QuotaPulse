@@ -313,7 +313,44 @@ pub async fn check_for_updates(
 }
 
 #[tauri::command]
+pub async fn set_auto_update(
+    enabled: bool,
+    app: AppHandle,
+    state: State<'_, SharedState>,
+) -> Result<AppSnapshot, String> {
+    let mut updated_settings = state.inner.read().await.settings.clone();
+    updated_settings.auto_update_enabled = enabled;
+    if let Some(path) = app_data_dir().map(|d| d.join("settings.json")) {
+        save_settings_to(&path, &updated_settings)?;
+    }
+    let snapshot = {
+        let mut guard = state.inner.write().await;
+        guard.settings = updated_settings;
+        guard.clone()
+    };
+    let _ = snapshot.emit(&app);
+    Ok(snapshot)
+}
+
+struct UpdateBusyReset<'a>(&'a std::sync::atomic::AtomicBool);
+
+impl Drop for UpdateBusyReset<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+#[tauri::command]
 pub async fn install_update(app: AppHandle, state: State<'_, SharedState>) -> Result<(), String> {
+    if state
+        .update_in_progress
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return Err("update already in progress".to_string());
+    }
+    let _busy_guard = UpdateBusyReset(&state.update_in_progress);
+
     let info = state
         .inner
         .read()

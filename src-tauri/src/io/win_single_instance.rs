@@ -69,3 +69,20 @@ pub fn acquire_or_activate_existing() -> bool {
 pub fn acquire_or_activate_existing() -> bool {
     true
 }
+
+/// Releases the held Windows singleton mutex so a newly launched updated binary can acquire it cleanly.
+#[cfg(windows)]
+pub fn release_singleton_mutex() {
+    use std::ffi::c_void;
+    use windows::Win32::Foundation::{CloseHandle, HANDLE};
+
+    let raw = SINGLETON_MUTEX_HANDLE.swap(0, Ordering::AcqRel);
+    if raw != 0 {
+        unsafe {
+            let _ = CloseHandle(HANDLE(raw as *mut c_void));
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub fn release_singleton_mutex() {}

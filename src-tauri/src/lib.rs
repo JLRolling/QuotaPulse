@@ -21,7 +21,7 @@ use crate::config::constants::{FLYOUT_WINDOW_LABEL, TASKBAR_WATCH_INTERVAL_MS};
 use crate::config::settings::{app_data_dir, load_settings_from};
 use crate::ipc::commands::{
     check_for_updates, focus_provider, get_snapshot, get_theme_tokens, hide_flyout, install_update,
-    refresh_now, refresh_snapshot_internal, set_autostart, set_claude_hooks,
+    refresh_now, refresh_snapshot_internal, set_auto_update, set_autostart, set_claude_hooks,
     set_flyout_settings_open, set_taskbar_placement, toggle_flyout, toggle_flyout_internal,
 };
 use crate::models::app_state::{AppSnapshot, SharedState};
@@ -41,6 +41,7 @@ pub fn build_specta_registry() -> Builder<tauri::Wry> {
             set_autostart,
             set_claude_hooks,
             set_taskbar_placement,
+            set_auto_update,
             check_for_updates,
             install_update,
         ])
@@ -210,6 +211,8 @@ pub fn run() {
             let upd_app = app.handle().clone();
             let upd_state = shared_state.clone();
             tauri::async_runtime::spawn(async move {
+                let _ =
+                    tokio::task::spawn_blocking(io::updater::cleanup_stale_update_artifacts).await;
                 tokio::time::sleep(Duration::from_secs(5)).await;
                 loop {
                     if let Ok(Ok(found)) =
@@ -218,7 +221,7 @@ pub fn run() {
                         let snapshot = {
                             let mut guard = upd_state.inner.write().await;
                             guard.app_version = env!("CARGO_PKG_VERSION").to_string();
-                            guard.update_available = found;
+                            guard.update_available = found.clone();
                             guard.clone()
                         };
                         if let Some(flyout) = upd_app.get_webview_window(FLYOUT_WINDOW_LABEL) {
@@ -238,6 +241,50 @@ pub fn run() {
                             }
                         }
                         let _ = snapshot.emit(&upd_app);
+
+                        if snapshot.settings.auto_update_enabled {
+                            if let Some(info) = found {
+                                if upd_state
+                                    .update_in_progress
+                                    .compare_exchange(
+                                        false,
+                                        true,
+                                        Ordering::AcqRel,
+                                        Ordering::Acquire,
+                                    )
+                                    .is_ok()
+                                {
+                                    let flyout_open = upd_app
+                                        .get_webview_window(FLYOUT_WINDOW_LABEL)
+                                        .is_some_and(|w| w.is_visible().unwrap_or(false));
+                                    let version_tag = info.version.clone();
+                                    let applied = tokio::task::spawn_blocking(move || {
+                                        let staged = io::updater::stage_verified_update(&info)?;
+                                        let kind = io::updater::detect_install_kind();
+                                        let can_silent_apply = matches!(
+                                            kind,
+                                            domain::updater::InstallKind::Portable
+                                                | domain::updater::InstallKind::PerUser
+                                        );
+                                        if can_silent_apply
+                                            && !flyout_open
+                                            && io::updater::should_auto_apply_version(&version_tag)
+                                        {
+                                            io::updater::record_auto_update_attempt(&version_tag);
+                                            io::updater::apply_staged_update(staged)?;
+                                            return Ok::<bool, String>(true);
+                                        }
+                                        Ok::<bool, String>(false)
+                                    })
+                                    .await;
+                                    upd_state.update_in_progress.store(false, Ordering::Release);
+                                    if matches!(applied, Ok(Ok(true))) {
+                                        upd_app.exit(0);
+                                        return;
+                                    }
+                                }
+                            }
+                        }
                     }
                     tokio::time::sleep(Duration::from_secs(6 * 3600)).await;
                 }

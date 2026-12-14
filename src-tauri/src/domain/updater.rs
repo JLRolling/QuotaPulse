@@ -1,10 +1,19 @@
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 
 use crate::models::app_state::UpdateInfo;
 
 const ALLOWED_RELEASE_URL_PREFIX: &str = "https://github.com/JLRolling/QuotaPulse/";
 const SETUP_ASSET_NAME: &str = "QuotaPulse-windows-x64-setup.exe";
 const PORTABLE_ASSET_NAME: &str = "QuotaPulse-windows-x64-portable.exe";
+
+/// Installation mode detected for the currently running binary.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InstallKind {
+    Portable,
+    PerUser,
+    PerMachine,
+}
 
 #[derive(Debug, Deserialize)]
 struct GithubReleasePayload {
@@ -22,6 +31,7 @@ struct GithubReleasePayload {
 struct GithubReleaseAsset {
     name: String,
     browser_download_url: String,
+    digest: Option<String>,
 }
 
 /// Parses `MAJOR.MINOR.PATCH` semver strings with optional `v` prefix and `-pre` suffix.
@@ -48,6 +58,46 @@ pub fn is_trusted_release_url(url: &str) -> bool {
     url.starts_with(ALLOWED_RELEASE_URL_PREFIX)
 }
 
+/// Compares a Windows registry install path (which NSIS wraps in double quotes) with an exe directory.
+pub fn paths_match_windows_dir(registry_raw: &str, exe_dir: &str) -> bool {
+    let norm_reg = registry_raw
+        .trim()
+        .trim_matches('"')
+        .trim_end_matches(['\\', '/']);
+    let norm_exe = exe_dir
+        .trim()
+        .trim_matches('"')
+        .trim_end_matches(['\\', '/']);
+    !norm_reg.is_empty() && norm_reg.eq_ignore_ascii_case(norm_exe)
+}
+
+/// Normalizes GitHub's `sha256:<hex>` digest field to lowercase 64-char hex.
+pub fn normalize_sha256_digest(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let hex = trimmed.strip_prefix("sha256:")?.trim();
+    if hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Some(hex.to_ascii_lowercase())
+    } else {
+        None
+    }
+}
+
+/// Computes lowercase SHA-256 hex digest for downloaded update bytes.
+pub fn compute_sha256_hex(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    let mut out = String::with_capacity(64);
+    for byte in digest {
+        use std::fmt::Write;
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
+}
+
+/// Verifies downloaded bytes match the expected SHA-256 lowercase hex digest.
+pub fn verify_sha256_hex(bytes: &[u8], expected_hex: &str) -> bool {
+    compute_sha256_hex(bytes) == expected_hex.to_ascii_lowercase()
+}
+
 /// Parses GitHub `/releases/latest` JSON and returns `UpdateInfo` when a newer verified asset exists.
 pub fn parse_github_release(
     raw_json: &str,
@@ -69,14 +119,11 @@ pub fn parse_github_release(
         .filter(|u| is_trusted_release_url(u))
         .unwrap_or_else(|| format!("{ALLOWED_RELEASE_URL_PREFIX}releases"));
 
-    let setup_asset = release
-        .assets
-        .iter()
-        .find(|a| a.name == SETUP_ASSET_NAME || a.name.ends_with("-setup.exe"));
+    let setup_asset = release.assets.iter().find(|a| a.name == SETUP_ASSET_NAME);
     let portable_asset = release
         .assets
         .iter()
-        .find(|a| a.name == PORTABLE_ASSET_NAME || a.name.ends_with("-portable.exe"));
+        .find(|a| a.name == PORTABLE_ASSET_NAME);
 
     let (asset, is_installer) = if prefer_installer {
         setup_asset
@@ -91,12 +138,14 @@ pub fn parse_github_release(
     if !is_trusted_release_url(&asset.browser_download_url) {
         return None;
     }
+    let sha256 = asset.digest.as_deref().and_then(normalize_sha256_digest)?;
 
     Some(UpdateInfo {
         version: tag.trim_start_matches(['v', 'V']).to_string(),
         download_url: asset.browser_download_url.clone(),
         release_url,
         is_installer,
+        sha256: Some(sha256),
     })
 }
 
@@ -122,11 +171,13 @@ mod tests {
             "assets": [
                 {
                     "name": "QuotaPulse-windows-x64-setup.exe",
-                    "browser_download_url": "https://github.com/JLRolling/QuotaPulse/releases/download/v0.3.0/QuotaPulse-windows-x64-setup.exe"
+                    "browser_download_url": "https://github.com/JLRolling/QuotaPulse/releases/download/v0.3.0/QuotaPulse-windows-x64-setup.exe",
+                    "digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
                 },
                 {
                     "name": "QuotaPulse-windows-x64-portable.exe",
-                    "browser_download_url": "https://github.com/JLRolling/QuotaPulse/releases/download/v0.3.0/QuotaPulse-windows-x64-portable.exe"
+                    "browser_download_url": "https://github.com/JLRolling/QuotaPulse/releases/download/v0.3.0/QuotaPulse-windows-x64-portable.exe",
+                    "digest": "sha256:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210"
                 }
             ]
         }"#;
@@ -134,10 +185,23 @@ mod tests {
         let setup = parse_github_release(payload, "0.2.0", true).expect("update expected");
         assert_eq!(setup.version, "0.3.0");
         assert!(setup.is_installer);
+        assert_eq!(
+            setup.sha256.as_deref(),
+            Some("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+        );
 
         let portable = parse_github_release(payload, "0.2.0", false).expect("portable expected");
         assert!(!portable.is_installer);
         assert!(portable.download_url.ends_with("-portable.exe"));
+
+        let missing_digest = r#"{
+            "tag_name": "v0.3.0",
+            "assets": [{
+                "name": "QuotaPulse-windows-x64-setup.exe",
+                "browser_download_url": "https://github.com/JLRolling/QuotaPulse/releases/download/v0.3.0/QuotaPulse-windows-x64-setup.exe"
+            }]
+        }"#;
+        assert!(parse_github_release(missing_digest, "0.2.0", true).is_none());
     }
 
     #[test]
@@ -147,10 +211,27 @@ mod tests {
             "assets": [
                 {
                     "name": "QuotaPulse-windows-x64-setup.exe",
-                    "browser_download_url": "https://evil.example.com/payload.exe"
+                    "browser_download_url": "https://evil.example.com/payload.exe",
+                    "digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
                 }
             ]
         }"#;
         assert!(parse_github_release(evil, "0.2.0", true).is_none());
+    }
+
+    #[test]
+    fn verifies_sha256_bytes_strictly() {
+        let expected = compute_sha256_hex(b"QuotaPulse-binary");
+        assert!(verify_sha256_hex(b"QuotaPulse-binary", &expected));
+        assert!(!verify_sha256_hex(b"QuotaPulse-tampered", &expected));
+    }
+
+    #[test]
+    fn normalizes_quoted_windows_install_paths() {
+        assert!(paths_match_windows_dir(
+            r#""C:\Program Files\QuotaPulse""#,
+            r"c:\program files\quotapulse\"
+        ));
+        assert!(!paths_match_windows_dir("", r"C:\Program Files\QuotaPulse"));
     }
 }

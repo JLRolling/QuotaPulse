@@ -16,7 +16,8 @@ export const commands = {
 	setAutostart: (enabled: boolean, options?: InvokeOptions) => __TAURI_INVOKE<AppSnapshot_Serialize>("set_autostart", { enabled }, options),
 	setClaudeHooks: (enabled: boolean, options?: InvokeOptions) => __TAURI_INVOKE<AppSnapshot_Serialize>("set_claude_hooks", { enabled }, options),
 	setTaskbarPlacement: (placement: TaskbarPlacement, options?: InvokeOptions) => __TAURI_INVOKE<AppSnapshot_Serialize>("set_taskbar_placement", { placement }, options),
-	checkForUpdates: (options?: InvokeOptions) => __TAURI_INVOKE<UpdateInfo | null>("check_for_updates", undefined, options),
+	setAutoUpdate: (enabled: boolean, options?: InvokeOptions) => __TAURI_INVOKE<AppSnapshot_Serialize>("set_auto_update", { enabled }, options),
+	checkForUpdates: (options?: InvokeOptions) => __TAURI_INVOKE<UpdateInfo_Serialize | null>("check_for_updates", undefined, options),
 	installUpdate: (options?: InvokeOptions) => __TAURI_INVOKE<null>("install_update", undefined, options),
 };
 
@@ -75,6 +76,7 @@ export type AppSettings_Deserialize = {
 	claudeHooksEnabled: boolean,
 	refreshIntervalSecs: number,
 	taskbarPlacement?: TaskbarPlacement,
+	autoUpdateEnabled?: boolean,
 };
 
 /**  Persistent user preferences stored under `%LOCALAPPDATA%\QuotaPulse\settings.json`. */
@@ -83,6 +85,7 @@ export type AppSettings_Serialize = {
 	claudeHooksEnabled: boolean,
 	refreshIntervalSecs: number,
 	taskbarPlacement: TaskbarPlacement,
+	autoUpdateEnabled: boolean,
 };
 
 /**  Complete state payload pushed to both `pill` and `flyout` windows. */
@@ -97,7 +100,7 @@ export type AppSnapshot_Deserialize = {
 	settings: AppSettings_Deserialize,
 	theme: ThemeTokens,
 	locale: string,
-	updateAvailable?: UpdateInfo | null,
+	updateAvailable?: UpdateInfo_Deserialize | null,
 };
 
 /**  Complete state payload pushed to both `pill` and `flyout` windows. */
@@ -109,7 +112,7 @@ export type AppSnapshot_Serialize = {
 	settings: AppSettings_Serialize,
 	theme: ThemeTokens,
 	locale: string,
-	updateAvailable: UpdateInfo | null,
+	updateAvailable: UpdateInfo_Serialize | null,
 };
 
 /**  Supported AI tools that QuotaPulse can auto-detect on Windows. */
@@ -181,11 +184,24 @@ export type ThemeTokens = {
 };
 
 /**  Available newer release metadata fetched from GitHub Releases. */
-export type UpdateInfo = {
+export type UpdateInfo = UpdateInfo_Serialize | UpdateInfo_Deserialize;
+
+/**  Available newer release metadata fetched from GitHub Releases. */
+export type UpdateInfo_Deserialize = {
 	version: string,
 	downloadUrl: string,
 	releaseUrl: string,
 	isInstaller: boolean,
+	sha256?: string | null,
+};
+
+/**  Available newer release metadata fetched from GitHub Releases. */
+export type UpdateInfo_Serialize = {
+	version: string,
+	downloadUrl: string,
+	releaseUrl: string,
+	isInstaller: boolean,
+	sha256: string | null,
 };
 
 /**  Time-window category used to differentiate 5h rolling vs 7d weekly bars. */

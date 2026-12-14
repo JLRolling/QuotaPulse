@@ -8,6 +8,7 @@ export interface UiDictionary {
     status: Record<AgentAttentionState, string>;
     autostartLabel: string;
     claudeHooksLabel: string;
+    autoUpdateLabel: string;
     placementLabel: string;
     placementOptions: Record<TaskbarPlacement, string>;
     waitingForData: string;
@@ -57,6 +58,7 @@ const EN_DICT: UiDictionary = {
     },
     autostartLabel: "Start with Windows",
     claudeHooksLabel: "AI agent status & input alerts",
+    autoUpdateLabel: "Automatic background updates",
     placementLabel: "Taskbar side",
     placementOptions: {
         auto: "Auto",
@@ -101,6 +103,7 @@ const PL_DICT: UiDictionary = {
     },
     autostartLabel: "Uruchamiaj z systemem Windows",
     claudeHooksLabel: "Status i powiadomienia agentów AI",
+    autoUpdateLabel: "Automatyczne aktualizacje w tle",
     placementLabel: "Położenie na pasku",
     placementOptions: {
         auto: "Auto",

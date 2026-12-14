@@ -333,6 +333,12 @@ function settingsPanel(snapshot: AppSnapshot_Serialize, t: UiDictionary): HTMLEl
             snapshot.settings.claudeHooksEnabled,
             (enabled) => toggleSetting(() => commands.setClaudeHooks(enabled), t),
         ),
+        checkbox(
+            "setting:autoUpdate",
+            t.autoUpdateLabel,
+            snapshot.settings.autoUpdateEnabled,
+            (enabled) => toggleSetting(() => commands.setAutoUpdate(enabled), t),
+        ),
         placementSelector(snapshot, t),
         versionRow(snapshot, t),
     );
