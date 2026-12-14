@@ -1,6 +1,6 @@
 # Contributing to QuotaPulse
 
-Bug reports, provider adapter fixes, taskbar layout edge cases, and localization improvements (`EN` / `PL`) are welcome.
+Bug reports, provider adapter fixes, taskbar layout edge cases, and new language localizations (i18n) are welcome.
 
 ## How to Report a Bug
 

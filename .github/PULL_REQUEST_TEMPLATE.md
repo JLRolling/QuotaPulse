@@ -5,7 +5,7 @@
 - [ ] Bug fix
 - [ ] Feature / Provider adapter
 - [ ] UI / Clear Glass / Taskbar layout
-- [ ] Documentation / Localization (`en` / `pl`)
+- [ ] Documentation / Localization (i18n)
 
 ## Verification Checklist
 - [ ] `cargo fmt --check` passes inside `src-tauri/`
