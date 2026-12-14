@@ -3,19 +3,14 @@ use std::collections::HashSet;
 use std::ffi::OsStr;
 #[cfg(windows)]
 use std::os::windows::ffi::OsStrExt;
-use std::sync::Mutex;
 
 use crate::config::constants::SHELL_TRAY_WND_CLASS;
-use crate::domain::layout::{compute_flyout_rect, compute_pill_local_rect, PixelRect};
+use crate::domain::layout::{compute_flyout_rect, PixelRect};
 use crate::models::provider::ProviderId;
-
-static LAST_PILL_RECT: Mutex<Option<PixelRect>> = Mutex::new(None);
-static LAST_PILL_VISIBLE: Mutex<Option<bool>> = Mutex::new(None);
-static LAST_TRAY_HWND: Mutex<isize> = Mutex::new(0);
 
 /// Queries the Windows taskbar (`Shell_TrayWnd`) handle, screen rectangle, and DPI scale factor.
 #[cfg(windows)]
-fn query_taskbar_info() -> Option<(windows::Win32::Foundation::HWND, PixelRect, f64)> {
+pub fn query_taskbar_info() -> Option<(windows::Win32::Foundation::HWND, PixelRect, f64)> {
     use windows::core::PCWSTR;
     use windows::Win32::Foundation::RECT;
     use windows::Win32::UI::HiDpi::GetDpiForWindow;
@@ -70,121 +65,7 @@ pub fn is_fullscreen_active() -> bool {
     false
 }
 
-/// Embeds the pill directly inside `Shell_TrayWnd` as a `WS_CHILD` (BatteryHub pattern)
-/// so it never hides behind the taskbar and renders with zero DWM caption button ghosts.
-#[cfg(windows)]
-pub fn configure_pill_window_styles(window: &tauri::WebviewWindow) {
-    use windows::Win32::UI::WindowsAndMessaging::{
-        GetParent, SetParent, SetWindowLongPtrW, SetWindowPos, GWL_EXSTYLE, GWL_STYLE,
-        SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WS_CHILD,
-        WS_CLIPSIBLINGS, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_VISIBLE,
-    };
-
-    let Some((tray_hwnd, _, _)) = query_taskbar_info() else {
-        return;
-    };
-    let Ok(hwnd) = window.hwnd() else {
-        return;
-    };
-
-    unsafe {
-        let cur_parent = GetParent(hwnd).ok();
-        if cur_parent != Some(tray_hwnd) {
-            let child_style = (WS_CHILD.0 | WS_VISIBLE.0 | WS_CLIPSIBLINGS.0) as isize;
-            let ex_style = (WS_EX_LAYERED.0 | WS_EX_NOACTIVATE.0) as isize;
-            let _ = SetWindowLongPtrW(hwnd, GWL_STYLE, child_style);
-            let _ = SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex_style);
-            let _ = SetParent(hwnd, Some(tray_hwnd));
-            let _ = SetWindowPos(
-                hwnd,
-                None,
-                0,
-                0,
-                0,
-                0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
-            );
-            let mut tray_guard = LAST_TRAY_HWND.lock().unwrap_or_else(|e| e.into_inner());
-            *tray_guard = tray_hwnd.0 as isize;
-            let mut rect_guard = LAST_PILL_RECT.lock().unwrap_or_else(|e| e.into_inner());
-            *rect_guard = None;
-        }
-    }
-}
-
-#[cfg(not(windows))]
-pub fn configure_pill_window_styles(_window: &tauri::WebviewWindow) {}
-
-/// Repositions the embedded pill child window inside `Shell_TrayWnd` only when geometry or visibility changes.
-#[cfg(windows)]
-pub fn sync_pill_position(
-    pill_window: &tauri::WebviewWindow,
-    flyout_window: Option<&tauri::WebviewWindow>,
-    provider_count: usize,
-) {
-    use windows::Win32::UI::WindowsAndMessaging::{
-        SetWindowPos, HWND_TOP, SWP_NOACTIVATE, SWP_SHOWWINDOW,
-    };
-
-    let fullscreen = is_fullscreen_active();
-    let mut vis_guard = LAST_PILL_VISIBLE.lock().unwrap_or_else(|e| e.into_inner());
-    if fullscreen {
-        if *vis_guard != Some(false) {
-            let _ = pill_window.hide();
-            if let Some(flyout) = flyout_window {
-                let _ = flyout.hide();
-            }
-            *vis_guard = Some(false);
-        }
-        return;
-    }
-
-    let Some((tray_hwnd, taskbar_rect, scale)) = query_taskbar_info() else {
-        return;
-    };
-
-    // Re-attach cleanly if Explorer restarted and recreated Shell_TrayWnd.
-    let tray_changed = {
-        let tray_guard = LAST_TRAY_HWND.lock().unwrap_or_else(|e| e.into_inner());
-        *tray_guard != tray_hwnd.0 as isize
-    };
-    if tray_changed {
-        configure_pill_window_styles(pill_window);
-    }
-
-    let pill = compute_pill_local_rect(taskbar_rect.height, provider_count, scale);
-    let mut rect_guard = LAST_PILL_RECT.lock().unwrap_or_else(|e| e.into_inner());
-    let rect_changed = *rect_guard != Some(pill);
-    let became_visible = *vis_guard != Some(true);
-
-    if rect_changed || became_visible {
-        if let Ok(hwnd) = pill_window.hwnd() {
-            unsafe {
-                let _ = SetWindowPos(
-                    hwnd,
-                    Some(HWND_TOP),
-                    pill.x,
-                    pill.y,
-                    pill.width,
-                    pill.height,
-                    SWP_NOACTIVATE | SWP_SHOWWINDOW,
-                );
-            }
-        }
-        *rect_guard = Some(pill);
-        *vis_guard = Some(true);
-    }
-}
-
-#[cfg(not(windows))]
-pub fn sync_pill_position(
-    _pill_window: &tauri::WebviewWindow,
-    _flyout_window: Option<&tauri::WebviewWindow>,
-    _provider_count: usize,
-) {
-}
-
-/// Positions the flyout window directly above the left-taskbar pill.
+/// Positions the flyout window directly above the left-taskbar strip.
 #[cfg(windows)]
 pub fn position_flyout_window(
     window: &tauri::WebviewWindow,

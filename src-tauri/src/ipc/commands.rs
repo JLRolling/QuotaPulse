@@ -4,7 +4,7 @@ use chrono::Utc;
 use tauri::{AppHandle, Manager, State};
 use tauri_specta::Event;
 
-use crate::config::constants::{FLYOUT_WINDOW_LABEL, PILL_WINDOW_LABEL};
+use crate::config::constants::FLYOUT_WINDOW_LABEL;
 use crate::config::settings::{app_data_dir, save_settings_to};
 use crate::domain::detector::detect_installed_providers;
 use crate::io::autostart::set_windows_autostart;
@@ -12,8 +12,9 @@ use crate::io::fs_probe::{env_detection_roots, WindowsFsProbe};
 use crate::io::providers;
 use crate::io::providers::claude::configure_claude_hooks;
 use crate::io::win_taskbar::{
-    focus_provider_window, position_flyout_window, snapshot_running_processes, sync_pill_position,
+    focus_provider_window, position_flyout_window, snapshot_running_processes,
 };
+use crate::io::win_taskbar_strip::update_taskbar_strip;
 use crate::io::win_theme::try_read_windows_theme_tokens;
 use crate::models::app_state::{AppSnapshot, SharedState};
 use crate::models::provider::ProviderId;
@@ -49,35 +50,15 @@ pub async fn refresh_snapshot_internal(app: &AppHandle, state: &SharedState) -> 
         guard.clone()
     };
 
-    if let Some(pill) = app.get_webview_window(PILL_WINDOW_LABEL) {
-        let flyout = app.get_webview_window(FLYOUT_WINDOW_LABEL);
-        sync_pill_position(&pill, flyout.as_ref(), snapshot.providers.len().max(1));
-    }
+    let flyout = app.get_webview_window(FLYOUT_WINDOW_LABEL);
+    update_taskbar_strip(&snapshot, flyout.as_ref());
 
     let _ = snapshot.emit(app);
     snapshot
 }
 
-#[tauri::command]
-pub async fn get_snapshot(state: State<'_, SharedState>) -> Result<AppSnapshot, String> {
-    Ok(state.inner.read().await.clone())
-}
-
-#[tauri::command]
-pub async fn get_theme_tokens(state: State<'_, SharedState>) -> Result<ThemeTokens, String> {
-    Ok(state.inner.read().await.theme.clone())
-}
-
-#[tauri::command]
-pub async fn refresh_now(
-    app: AppHandle,
-    state: State<'_, SharedState>,
-) -> Result<AppSnapshot, String> {
-    Ok(refresh_snapshot_internal(&app, &state).await)
-}
-
-#[tauri::command]
-pub async fn toggle_flyout(app: AppHandle, state: State<'_, SharedState>) -> Result<bool, String> {
+/// Toggles the flyout popover from either the native Win32 taskbar strip or IPC.
+pub async fn toggle_flyout_internal(app: &AppHandle, state: &SharedState) -> Result<bool, String> {
     let flyout = app
         .get_webview_window(FLYOUT_WINDOW_LABEL)
         .ok_or_else(|| "flyout window not initialized".to_string())?;
@@ -108,6 +89,29 @@ pub async fn toggle_flyout(app: AppHandle, state: State<'_, SharedState>) -> Res
     let _ = flyout.show();
     let _ = flyout.set_focus();
     Ok(true)
+}
+
+#[tauri::command]
+pub async fn get_snapshot(state: State<'_, SharedState>) -> Result<AppSnapshot, String> {
+    Ok(state.inner.read().await.clone())
+}
+
+#[tauri::command]
+pub async fn get_theme_tokens(state: State<'_, SharedState>) -> Result<ThemeTokens, String> {
+    Ok(state.inner.read().await.theme.clone())
+}
+
+#[tauri::command]
+pub async fn refresh_now(
+    app: AppHandle,
+    state: State<'_, SharedState>,
+) -> Result<AppSnapshot, String> {
+    Ok(refresh_snapshot_internal(&app, &state).await)
+}
+
+#[tauri::command]
+pub async fn toggle_flyout(app: AppHandle, state: State<'_, SharedState>) -> Result<bool, String> {
+    toggle_flyout_internal(&app, &state).await
 }
 
 #[tauri::command]

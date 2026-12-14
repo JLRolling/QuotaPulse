@@ -42,12 +42,12 @@ struct WindowCompositionAttribData {
 #[cfg(windows)]
 const WCA_ACCENT_POLICY: u32 = 19;
 #[cfg(windows)]
-const ACCENT_ENABLE_ACRYLICBLURBEHIND: u32 = 4;
+const ACCENT_ENABLE_BLURBEHIND: u32 = 3;
 
-/// Applies custom low-alpha Clear Glass Acrylic via `SetWindowCompositionAttribute`,
-/// avoiding Windows 11 `DWMSBT_TRANSIENTWINDOW`'s heavy opaque luminosity veil.
+/// Applies pure Clear Glass blur-behind via `SetWindowCompositionAttribute`,
+/// without Windows 11's heavy dark/light Acrylic luminosity veil.
 #[cfg(windows)]
-unsafe fn apply_clear_acrylic_composition(hwnd: HWND, is_dark: bool) {
+unsafe fn apply_clear_glass_blur(hwnd: HWND) {
     type SetWindowCompositionAttributeFn =
         unsafe extern "system" fn(HWND, *mut WindowCompositionAttribData) -> i32;
 
@@ -60,12 +60,10 @@ unsafe fn apply_clear_acrylic_composition(hwnd: HWND, is_dark: bool) {
     };
     let set_wca: SetWindowCompositionAttributeFn = std::mem::transmute(proc);
 
-    // ABGR packed u32: ultra-low alpha tint (0x18 = ~9.4%) for crisp transparent Clear Glass.
-    let gradient_color: u32 = if is_dark { 0x1820_1810 } else { 0x26FC_FAF6 };
     let mut policy = AccentPolicy {
-        accent_state: ACCENT_ENABLE_ACRYLICBLURBEHIND,
-        accent_flags: 2,
-        gradient_color,
+        accent_state: ACCENT_ENABLE_BLURBEHIND,
+        accent_flags: 0,
+        gradient_color: 0,
         animation_id: 0,
     };
     let mut data = WindowCompositionAttribData {
@@ -139,7 +137,6 @@ pub fn apply_clear_glass_effect(window: &tauri::WebviewWindow, is_dark: bool) {
         };
         let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
 
-        // Disable Windows 11's heavy system backdrop so custom low-alpha Clear Glass shines through.
         let none_backdrop = DWMSBT_NONE;
         let _ = DwmSetWindowAttribute(
             hwnd,
@@ -164,7 +161,7 @@ pub fn apply_clear_glass_effect(window: &tauri::WebviewWindow, is_dark: bool) {
             std::mem::size_of_val(&corner) as u32,
         );
 
-        apply_clear_acrylic_composition(hwnd, is_dark);
+        apply_clear_glass_blur(hwnd);
     }
 }
 

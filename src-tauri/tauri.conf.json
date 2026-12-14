@@ -12,20 +12,6 @@
   "app": {
     "windows": [
       {
-        "label": "pill",
-        "title": "QuotaPulse Pill",
-        "url": "pill.html",
-        "width": 160,
-        "height": 32,
-        "decorations": false,
-        "transparent": true,
-        "alwaysOnTop": true,
-        "skipTaskbar": true,
-        "resizable": false,
-        "shadow": false,
-        "visible": true
-      },
-      {
         "label": "flyout",
         "title": "QuotaPulse",
         "url": "flyout.html",

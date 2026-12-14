@@ -17,12 +17,12 @@ use tauri::tray::TrayIconBuilder;
 use tauri::{Manager, WindowEvent};
 use tauri_specta::{collect_commands, collect_events, Builder, Event};
 
-use crate::config::constants::{FLYOUT_WINDOW_LABEL, PILL_WINDOW_LABEL, TASKBAR_WATCH_INTERVAL_MS};
+use crate::config::constants::{FLYOUT_WINDOW_LABEL, TASKBAR_WATCH_INTERVAL_MS};
 use crate::config::settings::{app_data_dir, load_settings_from};
 use crate::ipc::commands::{
     focus_provider, get_snapshot, get_theme_tokens, hide_flyout, refresh_now,
     refresh_snapshot_internal, set_autostart, set_claude_hooks, set_flyout_settings_open,
-    toggle_flyout,
+    toggle_flyout, toggle_flyout_internal,
 };
 use crate::models::app_state::{AppSnapshot, SharedState};
 use crate::models::theme::ThemeTokens;
@@ -90,24 +90,7 @@ pub fn run() {
                         let handle = app_handle.clone();
                         let st = tray_state.clone();
                         tauri::async_runtime::spawn(async move {
-                            if let Some(flyout) = handle.get_webview_window(FLYOUT_WINDOW_LABEL) {
-                                if flyout.is_visible().unwrap_or(false) {
-                                    let _ = flyout.hide();
-                                } else {
-                                    let snap = st.inner.read().await.clone();
-                                    let rows: usize =
-                                        snap.providers.iter().map(|p| p.windows.len()).sum();
-                                    let open = st.settings_open.load(Ordering::Relaxed);
-                                    io::win_taskbar::position_flyout_window(
-                                        &flyout,
-                                        snap.providers.len().max(1),
-                                        rows,
-                                        open,
-                                    );
-                                    let _ = flyout.show();
-                                    let _ = flyout.set_focus();
-                                }
-                            }
+                            let _ = toggle_flyout_internal(&handle, &st).await;
                         });
                     }
                     _ => {}
@@ -115,12 +98,7 @@ pub fn run() {
                 .build(app)?;
 
             let initial_theme = io::win_theme::read_windows_theme_tokens();
-            let flyout_win = app.get_webview_window(FLYOUT_WINDOW_LABEL);
-            if let Some(pill) = app.get_webview_window(PILL_WINDOW_LABEL) {
-                io::win_taskbar::configure_pill_window_styles(&pill);
-                io::win_taskbar::sync_pill_position(&pill, flyout_win.as_ref(), 1);
-            }
-            if let Some(flyout) = flyout_win {
+            if let Some(flyout) = app.get_webview_window(FLYOUT_WINDOW_LABEL) {
                 io::win_theme::apply_clear_glass_effect(&flyout, initial_theme.is_dark);
                 let flyout_handle = flyout.clone();
                 let hide_ts = shared_state.last_flyout_hidden_ms.clone();
@@ -131,6 +109,17 @@ pub fn run() {
                     }
                 });
             }
+
+            // Spawn BatteryHub-style native layered child strip inside Shell_TrayWnd (zero background).
+            let strip_app = app.handle().clone();
+            let strip_state = shared_state.clone();
+            io::win_taskbar_strip::start_taskbar_strip(move || {
+                let handle = strip_app.clone();
+                let st = strip_state.clone();
+                tauri::async_runtime::spawn(async move {
+                    let _ = toggle_flyout_internal(&handle, &st).await;
+                });
+            });
 
             let app_handle = app.handle().clone();
             let poll_state = shared_state.clone();
@@ -146,10 +135,10 @@ pub fn run() {
 
                     if tick_count.is_multiple_of(ticks_per_refresh) {
                         let _ = refresh_snapshot_internal(&app_handle, &poll_state).await;
-                    } else if let Some(pill) = app_handle.get_webview_window(PILL_WINDOW_LABEL) {
+                    } else {
                         let flyout = app_handle.get_webview_window(FLYOUT_WINDOW_LABEL);
-                        let count = poll_state.inner.read().await.providers.len().max(1);
-                        io::win_taskbar::sync_pill_position(&pill, flyout.as_ref(), count);
+                        let snap = poll_state.inner.read().await.clone();
+                        io::win_taskbar_strip::update_taskbar_strip(&snap, flyout.as_ref());
                     }
 
                     if let Some(current_theme) = io::win_theme::try_read_windows_theme_tokens() {
@@ -162,10 +151,16 @@ pub fn run() {
                                     current_theme.is_dark,
                                 );
                             }
-                            {
+                            let updated_snap = {
                                 let mut guard = poll_state.inner.write().await;
                                 guard.theme = current_theme.clone();
-                            }
+                                guard.clone()
+                            };
+                            let flyout = app_handle.get_webview_window(FLYOUT_WINDOW_LABEL);
+                            io::win_taskbar_strip::update_taskbar_strip(
+                                &updated_snap,
+                                flyout.as_ref(),
+                            );
                             let _ = current_theme.emit(&app_handle);
                         }
                     }

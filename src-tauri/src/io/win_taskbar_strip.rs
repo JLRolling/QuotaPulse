@@ -1,0 +1,599 @@
+use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::Mutex;
+
+use crate::domain::layout::{compute_pill_local_rect, PixelRect};
+use crate::io::win_taskbar::{is_fullscreen_active, query_taskbar_info};
+use crate::models::app_state::AppSnapshot;
+use crate::models::provider::{AgentAttentionState, ProviderId, ProviderSnapshot};
+
+#[cfg(windows)]
+use std::ffi::c_void;
+#[cfg(windows)]
+use windows::core::{w, PCWSTR};
+#[cfg(windows)]
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, SIZE, WPARAM};
+#[cfg(windows)]
+use windows::Win32::Graphics::Gdi::{
+    CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC, SelectObject,
+    AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS,
+};
+#[cfg(windows)]
+use windows::Win32::Graphics::GdiPlus::{
+    FontStyleBold, GdipCreateBitmapFromScan0, GdipCreateFont, GdipCreateFontFamilyFromName,
+    GdipCreatePen1, GdipCreateSolidFill, GdipDeleteBrush, GdipDeleteFont, GdipDeleteFontFamily,
+    GdipDeleteGraphics, GdipDeletePen, GdipDeleteStringFormat, GdipDisposeImage, GdipDrawLine,
+    GdipDrawString, GdipFillEllipse, GdipFillRectangle, GdipGetImageGraphicsContext,
+    GdipGraphicsClear, GdipSetSmoothingMode, GdipSetStringFormatAlign,
+    GdipSetStringFormatLineAlign, GdipSetTextRenderingHint, GdipStringFormatGetGenericTypographic,
+    GdiplusStartup, GdiplusStartupInput, GpBitmap, GpFont, GpFontFamily, GpGraphics, GpImage,
+    GpPen, GpSolidFill, GpStringFormat, RectF, SmoothingModeAntiAlias, StringAlignmentCenter,
+    StringAlignmentNear, TextRenderingHintAntiAliasGridFit, UnitPixel,
+};
+#[cfg(windows)]
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+#[cfg(windows)]
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, LoadCursorW, PostMessageW,
+    RegisterClassExW, SetParent, ShowWindow, TranslateMessage, UpdateLayeredWindow, IDC_HAND, MSG,
+    SW_HIDE, SW_SHOWNOACTIVATE, ULW_ALPHA, WM_APP, WM_LBUTTONUP, WNDCLASSEXW, WS_CHILD,
+    WS_CLIPSIBLINGS, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_VISIBLE,
+};
+
+const WM_APP_RENDER: u32 = WM_APP + 1;
+const PIXEL_FORMAT_32BPP_PARGB: i32 = 0x000E_200A;
+
+struct StripPayload {
+    snapshot: AppSnapshot,
+    tray_hwnd_raw: isize,
+    rect: PixelRect,
+    scale: f64,
+    fullscreen: bool,
+}
+
+static STRIP_HWND: AtomicIsize = AtomicIsize::new(0);
+static LATEST_PAYLOAD: Mutex<Option<StripPayload>> = Mutex::new(None);
+static CLICK_CALLBACK: Mutex<Option<Box<dyn Fn() + Send + Sync>>> = Mutex::new(None);
+
+#[cfg(windows)]
+fn parse_hex_rgb(hex: &str) -> (u8, u8, u8) {
+    let clean = hex.trim_start_matches('#');
+    if clean.len() == 6 {
+        let r = u8::from_str_radix(&clean[0..2], 16).unwrap_or(96);
+        let g = u8::from_str_radix(&clean[2..4], 16).unwrap_or(205);
+        let b = u8::from_str_radix(&clean[4..6], 16).unwrap_or(255);
+        return (r, g, b);
+    }
+    (96, 205, 255)
+}
+
+#[cfg(windows)]
+const fn argb(a: u8, r: u8, g: u8, b: u8) -> u32 {
+    ((a as u32) << 24) | ((r as u32) << 16) | ((g as u32) << 8) | (b as u32)
+}
+
+#[cfg(windows)]
+unsafe fn draw_provider_icon(
+    g: *mut GpGraphics,
+    id: ProviderId,
+    x: f32,
+    y: f32,
+    s: f32,
+    color: u32,
+) {
+    let mut pen: *mut GpPen = std::ptr::null_mut();
+    let stroke = (1.35 * s).max(1.2);
+    if GdipCreatePen1(color, stroke, UnitPixel, &mut pen).0 != 0 || pen.is_null() {
+        return;
+    }
+    let cx = x + 7.0 * s;
+    let cy = y + 7.0 * s;
+
+    match id {
+        ProviderId::ClaudeCode => {
+            for i in 0..8 {
+                let angle = (i as f32) * std::f32::consts::FRAC_PI_4;
+                let inner = if i % 2 == 0 { 1.6 * s } else { 2.2 * s };
+                let outer = if i % 2 == 0 { 6.2 * s } else { 5.1 * s };
+                let x1 = cx + angle.sin() * inner;
+                let y1 = cy - angle.cos() * inner;
+                let x2 = cx + angle.sin() * outer;
+                let y2 = cy - angle.cos() * outer;
+                let _ = GdipDrawLine(g, pen, x1, y1, x2, y2);
+            }
+        }
+        ProviderId::Antigravity => {
+            let _ = GdipDrawLine(g, pen, cx, y + 1.8 * s, x + 2.0 * s, y + 12.2 * s);
+            let _ = GdipDrawLine(g, pen, cx, y + 1.8 * s, x + 12.0 * s, y + 12.2 * s);
+            let _ = GdipDrawLine(g, pen, x + 4.0 * s, y + 9.4 * s, x + 10.0 * s, y + 9.4 * s);
+        }
+        ProviderId::CodexCli => {
+            let _ = GdipDrawLine(g, pen, x + 2.5 * s, y + 3.5 * s, x + 6.5 * s, cy);
+            let _ = GdipDrawLine(g, pen, x + 6.5 * s, cy, x + 2.5 * s, y + 10.5 * s);
+            let _ = GdipDrawLine(
+                g,
+                pen,
+                x + 7.5 * s,
+                y + 11.0 * s,
+                x + 12.0 * s,
+                y + 11.0 * s,
+            );
+        }
+        ProviderId::GeminiCli => {
+            let _ = GdipDrawLine(g, pen, cx, y + 1.5 * s, cx, y + 12.5 * s);
+            let _ = GdipDrawLine(g, pen, x + 1.5 * s, cy, x + 12.5 * s, cy);
+        }
+        ProviderId::Cursor => {
+            let _ = GdipDrawLine(g, pen, x + 2.5 * s, y + 2.0 * s, x + 12.0 * s, y + 6.5 * s);
+            let _ = GdipDrawLine(g, pen, x + 2.5 * s, y + 2.0 * s, x + 6.5 * s, y + 12.0 * s);
+            let _ = GdipDrawLine(g, pen, x + 12.0 * s, y + 6.5 * s, x + 8.0 * s, y + 8.0 * s);
+            let _ = GdipDrawLine(g, pen, x + 8.0 * s, y + 8.0 * s, x + 6.5 * s, y + 12.0 * s);
+        }
+    }
+
+    let _ = GdipDeletePen(pen);
+}
+
+#[cfg(windows)]
+struct StripDrawStyle {
+    height: f32,
+    scale: f32,
+    text_color: u32,
+    accent_color: u32,
+    accent_muted_color: u32,
+    track_color: u32,
+    attention_color: u32,
+    font: *const GpFont,
+    fmt: *const GpStringFormat,
+}
+
+#[cfg(windows)]
+unsafe fn draw_slot(
+    g: *mut GpGraphics,
+    provider: &ProviderSnapshot,
+    slot_x: f32,
+    slot_w: f32,
+    style: &StripDrawStyle,
+) {
+    let s = style.scale;
+    let pad_x = 8.0 * s;
+    let top_y = ((style.height - 25.0 * s) / 2.0).max(2.0 * s);
+
+    draw_provider_icon(g, provider.id, slot_x + pad_x, top_y, s, style.text_color);
+
+    if provider.attention == AgentAttentionState::NeedsInput {
+        let mut dot_brush: *mut GpSolidFill = std::ptr::null_mut();
+        if GdipCreateSolidFill(style.attention_color, &mut dot_brush).0 == 0 && !dot_brush.is_null()
+        {
+            let _ = GdipFillEllipse(
+                g,
+                dot_brush.cast(),
+                slot_x + pad_x + 11.5 * s,
+                top_y - 1.0 * s,
+                5.0 * s,
+                5.0 * s,
+            );
+            let _ = GdipDeleteBrush(dot_brush.cast());
+        }
+    }
+
+    let pct_text = match provider.primary_percent {
+        Some(v) => format!("{}%", v.clamp(0.0, 100.0).round() as i32),
+        None => "--".to_string(),
+    };
+    let wide: Vec<u16> = pct_text.encode_utf16().collect();
+    let mut text_brush: *mut GpSolidFill = std::ptr::null_mut();
+    if GdipCreateSolidFill(style.text_color, &mut text_brush).0 == 0 && !text_brush.is_null() {
+        let rect = RectF {
+            X: slot_x + pad_x + 19.0 * s,
+            Y: top_y - 0.5 * s,
+            Width: slot_w - pad_x * 2.0 - 18.0 * s,
+            Height: 16.0 * s,
+        };
+        let _ = GdipDrawString(
+            g,
+            PCWSTR(wide.as_ptr()),
+            wide.len() as i32,
+            style.font,
+            &rect,
+            style.fmt,
+            text_brush.cast(),
+        );
+        let _ = GdipDeleteBrush(text_brush.cast());
+    }
+
+    // Dual-stacked micro-bars directly beneath the icon & percentage with zero background container.
+    let bar_x = slot_x + pad_x;
+    let bar_w = (slot_w - pad_x * 2.0).max(12.0 * s);
+    let bar1_y = top_y + 18.0 * s;
+    let bar1_h = (2.5 * s).max(2.0);
+    let bar2_y = bar1_y + bar1_h + (1.5 * s).max(1.0);
+    let bar2_h = (1.5 * s).max(1.0);
+
+    let mut track_brush: *mut GpSolidFill = std::ptr::null_mut();
+    if GdipCreateSolidFill(style.track_color, &mut track_brush).0 == 0 && !track_brush.is_null() {
+        let _ = GdipFillRectangle(g, track_brush.cast(), bar_x, bar1_y, bar_w, bar1_h);
+        let _ = GdipFillRectangle(g, track_brush.cast(), bar_x, bar2_y, bar_w, bar2_h);
+        let _ = GdipDeleteBrush(track_brush.cast());
+    }
+
+    if let Some(p5) = provider.primary_percent {
+        let fill_w = bar_w * ((p5.clamp(0.0, 100.0) as f32) / 100.0);
+        if fill_w > 0.5 {
+            let mut b: *mut GpSolidFill = std::ptr::null_mut();
+            if GdipCreateSolidFill(style.accent_color, &mut b).0 == 0 && !b.is_null() {
+                let _ = GdipFillRectangle(g, b.cast(), bar_x, bar1_y, fill_w, bar1_h);
+                let _ = GdipDeleteBrush(b.cast());
+            }
+        }
+    }
+
+    if let Some(p7) = provider.weekly_percent {
+        let fill_w = bar_w * ((p7.clamp(0.0, 100.0) as f32) / 100.0);
+        if fill_w > 0.5 {
+            let mut b: *mut GpSolidFill = std::ptr::null_mut();
+            if GdipCreateSolidFill(style.accent_muted_color, &mut b).0 == 0 && !b.is_null() {
+                let _ = GdipFillRectangle(g, b.cast(), bar_x, bar2_y, fill_w, bar2_h);
+                let _ = GdipDeleteBrush(b.cast());
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+unsafe fn render_layered_strip(hwnd: HWND, payload: &StripPayload) {
+    if payload.fullscreen {
+        let _ = ShowWindow(hwnd, SW_HIDE);
+        return;
+    }
+
+    let target_parent = HWND(payload.tray_hwnd_raw as *mut c_void);
+    if !target_parent.0.is_null()
+        && windows::Win32::UI::WindowsAndMessaging::GetParent(hwnd).ok() != Some(target_parent)
+    {
+        let _ = SetParent(hwnd, Some(target_parent));
+    }
+
+    let w = payload.rect.width.max(1);
+    let h = payload.rect.height.max(1);
+    let s = payload.scale.max(0.5) as f32;
+
+    let screen_dc = GetDC(None);
+    let mem_dc = CreateCompatibleDC(Some(screen_dc));
+    if mem_dc.is_invalid() {
+        ReleaseDC(None, screen_dc);
+        return;
+    }
+
+    let bmi = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: w,
+            biHeight: -h, // Top-down DIB matches GDI+ scan0 stride directly.
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+
+    let mut bits: *mut c_void = std::ptr::null_mut();
+    let Ok(hbmp) = CreateDIBSection(Some(mem_dc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0) else {
+        let _ = DeleteDC(mem_dc);
+        ReleaseDC(None, screen_dc);
+        return;
+    };
+    let old_bmp = SelectObject(mem_dc, hbmp.into());
+
+    let mut gp_bmp: *mut GpBitmap = std::ptr::null_mut();
+    if GdipCreateBitmapFromScan0(
+        w,
+        h,
+        w * 4,
+        PIXEL_FORMAT_32BPP_PARGB,
+        Some(bits.cast::<u8>()),
+        &mut gp_bmp,
+    )
+    .0 == 0
+        && !gp_bmp.is_null()
+    {
+        let mut g: *mut GpGraphics = std::ptr::null_mut();
+        if GdipGetImageGraphicsContext(gp_bmp.cast::<GpImage>(), &mut g).0 == 0 && !g.is_null() {
+            let _ = GdipGraphicsClear(g, 0x0000_0000);
+            let _ = GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
+            let _ = GdipSetTextRenderingHint(g, TextRenderingHintAntiAliasGridFit);
+
+            let is_dark = payload.snapshot.theme.is_dark;
+            let (ar, ag, ab) = parse_hex_rgb(&payload.snapshot.theme.accent_hex);
+            let text_col = if is_dark {
+                argb(244, 255, 255, 255)
+            } else {
+                argb(235, 15, 23, 42)
+            };
+            let divider_col = if is_dark {
+                argb(38, 255, 255, 255)
+            } else {
+                argb(36, 15, 23, 42)
+            };
+            let track_col = if is_dark {
+                argb(42, 255, 255, 255)
+            } else {
+                argb(38, 15, 23, 42)
+            };
+            let accent_col = argb(255, ar, ag, ab);
+            let accent_muted_col = argb(125, ar, ag, ab);
+            let attention_col = if is_dark {
+                argb(255, 245, 158, 11)
+            } else {
+                argb(255, 217, 119, 6)
+            };
+
+            let mut family: *mut GpFontFamily = std::ptr::null_mut();
+            let fam_res = GdipCreateFontFamilyFromName(
+                w!("Segoe UI Variable Text"),
+                std::ptr::null_mut(),
+                &mut family,
+            );
+            if fam_res.0 != 0 || family.is_null() {
+                let _ =
+                    GdipCreateFontFamilyFromName(w!("Segoe UI"), std::ptr::null_mut(), &mut family);
+            }
+
+            let mut font: *mut GpFont = std::ptr::null_mut();
+            if !family.is_null() {
+                let _ = GdipCreateFont(family, 12.0 * s, FontStyleBold.0, UnitPixel, &mut font);
+            }
+
+            let mut fmt: *mut GpStringFormat = std::ptr::null_mut();
+            if GdipStringFormatGetGenericTypographic(&mut fmt).0 == 0 && !fmt.is_null() {
+                let _ = GdipSetStringFormatAlign(fmt, StringAlignmentNear);
+                let _ = GdipSetStringFormatLineAlign(fmt, StringAlignmentCenter);
+            }
+
+            let count = payload.snapshot.providers.len().max(1);
+            let slot_w = (w as f32) / (count as f32);
+
+            if payload.snapshot.providers.is_empty() {
+                let mut b: *mut GpSolidFill = std::ptr::null_mut();
+                if GdipCreateSolidFill(text_col, &mut b).0 == 0 && !b.is_null() {
+                    let msg: Vec<u16> = "--".encode_utf16().collect();
+                    let rect = RectF {
+                        X: 0.0,
+                        Y: 0.0,
+                        Width: w as f32,
+                        Height: h as f32,
+                    };
+                    if !fmt.is_null() {
+                        let _ = GdipSetStringFormatAlign(fmt, StringAlignmentCenter);
+                    }
+                    let _ = GdipDrawString(
+                        g,
+                        PCWSTR(msg.as_ptr()),
+                        msg.len() as i32,
+                        font,
+                        &rect,
+                        fmt,
+                        b.cast(),
+                    );
+                    let _ = GdipDeleteBrush(b.cast());
+                }
+            } else {
+                let draw_style = StripDrawStyle {
+                    height: h as f32,
+                    scale: s,
+                    text_color: text_col,
+                    accent_color: accent_col,
+                    accent_muted_color: accent_muted_col,
+                    track_color: track_col,
+                    attention_color: attention_col,
+                    font,
+                    fmt,
+                };
+                for (idx, provider) in payload.snapshot.providers.iter().enumerate() {
+                    let sx = (idx as f32) * slot_w;
+                    if idx > 0 {
+                        let mut div_pen: *mut GpPen = std::ptr::null_mut();
+                        if GdipCreatePen1(divider_col, 1.0, UnitPixel, &mut div_pen).0 == 0
+                            && !div_pen.is_null()
+                        {
+                            let _ = GdipDrawLine(g, div_pen, sx, 6.0 * s, sx, (h as f32) - 6.0 * s);
+                            let _ = GdipDeletePen(div_pen);
+                        }
+                    }
+                    draw_slot(g, provider, sx, slot_w, &draw_style);
+                }
+            }
+
+            if !fmt.is_null() {
+                let _ = GdipDeleteStringFormat(fmt);
+            }
+            if !font.is_null() {
+                let _ = GdipDeleteFont(font);
+            }
+            if !family.is_null() {
+                let _ = GdipDeleteFontFamily(family);
+            }
+            let _ = GdipDeleteGraphics(g);
+        }
+        let _ = GdipDisposeImage(gp_bmp.cast::<GpImage>());
+    }
+
+    let pt_dst = POINT {
+        x: payload.rect.x,
+        y: payload.rect.y,
+    };
+    let sz = SIZE { cx: w, cy: h };
+    let pt_src = POINT { x: 0, y: 0 };
+    let blend = BLENDFUNCTION {
+        BlendOp: AC_SRC_OVER as u8,
+        BlendFlags: 0,
+        SourceConstantAlpha: 255,
+        AlphaFormat: AC_SRC_ALPHA as u8,
+    };
+
+    let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+    let _ = UpdateLayeredWindow(
+        hwnd,
+        None,
+        Some(&pt_dst),
+        Some(&sz),
+        Some(mem_dc),
+        Some(&pt_src),
+        COLORREF(0),
+        Some(&blend),
+        ULW_ALPHA,
+    );
+
+    SelectObject(mem_dc, old_bmp);
+    let _ = DeleteObject(hbmp.into());
+    let _ = DeleteDC(mem_dc);
+    ReleaseDC(None, screen_dc);
+}
+
+#[cfg(windows)]
+unsafe extern "system" fn strip_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_LBUTTONUP => {
+            if let Ok(guard) = CLICK_CALLBACK.lock() {
+                if let Some(cb) = guard.as_ref() {
+                    cb();
+                }
+            }
+            LRESULT(0)
+        }
+        WM_APP_RENDER => {
+            let snapshot_opt = {
+                let guard = LATEST_PAYLOAD.lock().unwrap_or_else(|e| e.into_inner());
+                guard.as_ref().map(|p| StripPayload {
+                    snapshot: p.snapshot.clone(),
+                    tray_hwnd_raw: p.tray_hwnd_raw,
+                    rect: p.rect,
+                    scale: p.scale,
+                    fullscreen: p.fullscreen,
+                })
+            };
+            if let Some(payload) = snapshot_opt {
+                render_layered_strip(hwnd, &payload);
+            }
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+/// Spawns the dedicated Win32 layered taskbar strip child thread inside `Shell_TrayWnd`.
+#[cfg(windows)]
+pub fn start_taskbar_strip(on_click: impl Fn() + Send + Sync + 'static) {
+    {
+        let mut guard = CLICK_CALLBACK.lock().unwrap_or_else(|e| e.into_inner());
+        *guard = Some(Box::new(on_click));
+    }
+
+    std::thread::spawn(|| unsafe {
+        let mut gdip_token: usize = 0;
+        let input = GdiplusStartupInput {
+            GdiplusVersion: 1,
+            ..Default::default()
+        };
+        let _ = GdiplusStartup(&mut gdip_token, &input, std::ptr::null_mut());
+
+        let hinstance = GetModuleHandleW(None).unwrap_or_default();
+        let class_name = w!("QuotaPulse.Taskbar.Strip");
+        let wc = WNDCLASSEXW {
+            cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
+            lpfnWndProc: Some(strip_wnd_proc),
+            hInstance: hinstance.into(),
+            hCursor: LoadCursorW(None, IDC_HAND).unwrap_or_default(),
+            lpszClassName: class_name,
+            ..Default::default()
+        };
+        RegisterClassExW(&wc);
+
+        let parent = query_taskbar_info()
+            .map(|(h, _, _)| h)
+            .unwrap_or(HWND(std::ptr::null_mut()));
+
+        let hwnd = CreateWindowExW(
+            WS_EX_LAYERED | WS_EX_NOACTIVATE,
+            class_name,
+            w!("QuotaPulse Strip"),
+            WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS,
+            10,
+            8,
+            160,
+            32,
+            Some(parent),
+            None,
+            Some(hinstance.into()),
+            None,
+        )
+        .unwrap_or_default();
+
+        if hwnd.0.is_null() {
+            return;
+        }
+        STRIP_HWND.store(hwnd.0 as isize, Ordering::Release);
+        let _ = PostMessageW(Some(hwnd), WM_APP_RENDER, WPARAM(0), LPARAM(0));
+
+        let mut msg = MSG::default();
+        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    });
+}
+
+#[cfg(not(windows))]
+pub fn start_taskbar_strip(_on_click: impl Fn() + Send + Sync + 'static) {}
+
+/// Schedules a redraw/reposition of the transparent native taskbar strip.
+#[cfg(windows)]
+pub fn update_taskbar_strip(snapshot: &AppSnapshot, flyout_window: Option<&tauri::WebviewWindow>) {
+    let fullscreen = is_fullscreen_active();
+    if fullscreen {
+        if let Some(flyout) = flyout_window {
+            let _ = flyout.hide();
+        }
+    }
+
+    let Some((tray_hwnd, taskbar_rect, scale)) = query_taskbar_info() else {
+        return;
+    };
+    let count = snapshot.providers.len().max(1);
+    let rect = compute_pill_local_rect(taskbar_rect.height, count, scale);
+
+    {
+        let mut guard = LATEST_PAYLOAD.lock().unwrap_or_else(|e| e.into_inner());
+        *guard = Some(StripPayload {
+            snapshot: snapshot.clone(),
+            tray_hwnd_raw: tray_hwnd.0 as isize,
+            rect,
+            scale,
+            fullscreen,
+        });
+    }
+
+    let raw_hwnd = STRIP_HWND.load(Ordering::Acquire);
+    if raw_hwnd != 0 {
+        unsafe {
+            let _ = PostMessageW(
+                Some(HWND(raw_hwnd as *mut c_void)),
+                WM_APP_RENDER,
+                WPARAM(0),
+                LPARAM(0),
+            );
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub fn update_taskbar_strip(
+    _snapshot: &AppSnapshot,
+    _flyout_window: Option<&tauri::WebviewWindow>,
+) {
+}
