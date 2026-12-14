@@ -388,7 +388,7 @@ mod tests {
 
         fn find_in_path(&self, binary_name: &str) -> Option<PathBuf> {
             if self.binaries.contains(binary_name) {
-                Some(PathBuf::from(format!(r"C:\bin\{binary_name}")))
+                Some(PathBuf::from("mock-bin").join(binary_name))
             } else {
                 None
             }
@@ -396,24 +396,32 @@ mod tests {
     }
 
     fn test_roots() -> DetectionRoots {
+        let user_profile = PathBuf::from("tester-home");
         DetectionRoots {
-            user_profile: PathBuf::from(r"C:\Users\tester"),
-            local_app_data: PathBuf::from(r"C:\Users\tester\AppData\Local"),
-            roaming_app_data: PathBuf::from(r"C:\Users\tester\AppData\Roaming"),
+            local_app_data: user_profile.join("AppData").join("Local"),
+            roaming_app_data: user_profile.join("AppData").join("Roaming"),
+            user_profile,
         }
     }
 
     #[test]
     fn detects_only_installed_providers_in_canonical_order() {
+        let roots = test_roots();
         let mut paths = HashSet::new();
-        paths.insert(PathBuf::from(r"C:\Users\tester\.local\bin\claude.exe"));
-        paths.insert(PathBuf::from(r"C:\Users\tester\.gemini\antigravity"));
+        paths.insert(
+            roots
+                .user_profile
+                .join(".local")
+                .join("bin")
+                .join("claude.exe"),
+        );
+        paths.insert(roots.user_profile.join(".gemini").join("antigravity"));
         let probe = MockFs {
             existing_paths: paths,
             binaries: HashSet::new(),
         };
 
-        let detected = detect_installed_providers(&probe, &test_roots());
+        let detected = detect_installed_providers_for_os(&probe, &roots, TargetOs::Windows);
         assert_eq!(
             detected,
             vec![ProviderId::ClaudeCode, ProviderId::Antigravity]
@@ -422,11 +430,16 @@ mod tests {
 
     #[test]
     fn detects_codex_gemini_cli_and_cursor_when_present() {
+        let roots = test_roots();
         let mut paths = HashSet::new();
-        paths.insert(PathBuf::from(r"C:\Users\tester\.codex"));
-        paths.insert(PathBuf::from(
-            r"C:\Users\tester\AppData\Local\Programs\cursor\Cursor.exe",
-        ));
+        paths.insert(roots.user_profile.join(".codex"));
+        paths.insert(
+            roots
+                .local_app_data
+                .join("Programs")
+                .join("cursor")
+                .join("Cursor.exe"),
+        );
         let mut binaries = HashSet::new();
         binaries.insert("gemini.exe".to_string());
         let probe = MockFs {
@@ -434,7 +447,7 @@ mod tests {
             binaries,
         };
 
-        let detected = detect_installed_providers(&probe, &test_roots());
+        let detected = detect_installed_providers_for_os(&probe, &roots, TargetOs::Windows);
         assert_eq!(
             detected,
             vec![
@@ -447,104 +460,125 @@ mod tests {
 
     #[test]
     fn distinguishes_antigravity_from_gemini_cli_when_only_antigravity_exists() {
+        let roots = test_roots();
         let mut paths = HashSet::new();
-        paths.insert(PathBuf::from(r"C:\Users\tester\.gemini"));
-        paths.insert(PathBuf::from(r"C:\Users\tester\.gemini\antigravity"));
+        paths.insert(roots.user_profile.join(".gemini"));
+        paths.insert(roots.user_profile.join(".gemini").join("antigravity"));
         let probe = MockFs {
             existing_paths: paths,
             binaries: HashSet::new(),
         };
 
-        let detected = detect_installed_providers(&probe, &test_roots());
+        let detected = detect_installed_providers_for_os(&probe, &roots, TargetOs::Windows);
         assert_eq!(detected, vec![ProviderId::Antigravity]);
     }
 
     #[test]
     fn detects_npm_claude_cmd_installations() {
+        let roots = test_roots();
         let mut paths = HashSet::new();
-        paths.insert(PathBuf::from(
-            r"C:\Users\tester\AppData\Roaming\npm\claude.cmd",
-        ));
+        paths.insert(roots.roaming_app_data.join("npm").join("claude.cmd"));
         let probe = MockFs {
             existing_paths: paths,
             binaries: HashSet::new(),
         };
 
-        let detected = detect_installed_providers(&probe, &test_roots());
+        let detected = detect_installed_providers_for_os(&probe, &roots, TargetOs::Windows);
         assert_eq!(detected, vec![ProviderId::ClaudeCode]);
     }
 
     #[test]
     fn detects_google_gemini_desktop_when_installed() {
+        let roots = test_roots();
         let mut paths = HashSet::new();
-        paths.insert(PathBuf::from(
-            r"C:\Users\tester\AppData\Local\Google\Gemini\Gemini.exe",
-        ));
+        paths.insert(
+            roots
+                .local_app_data
+                .join("Google")
+                .join("Gemini")
+                .join("Gemini.exe"),
+        );
         let probe = MockFs {
             existing_paths: paths,
             binaries: HashSet::new(),
         };
 
-        let detected = detect_installed_providers(&probe, &test_roots());
+        let detected = detect_installed_providers_for_os(&probe, &roots, TargetOs::Windows);
         assert_eq!(detected, vec![ProviderId::GeminiCli]);
     }
 
     #[test]
     fn resolves_gui_or_terminal_launch_targets_for_providers() {
+        let roots = test_roots();
         let mut paths = HashSet::new();
-        paths.insert(PathBuf::from(
-            r"C:\Users\tester\AppData\Local\Programs\Antigravity\Antigravity.exe",
-        ));
-        paths.insert(PathBuf::from(
-            r"C:\Users\tester\AppData\Local\Google\Gemini\Gemini.exe",
-        ));
-        paths.insert(PathBuf::from(r"C:\Users\tester\.local\bin\claude.exe"));
+        let agy_gui = roots
+            .local_app_data
+            .join("Programs")
+            .join("Antigravity")
+            .join("Antigravity.exe");
+        let gemini_gui = roots
+            .local_app_data
+            .join("Google")
+            .join("Gemini")
+            .join("Gemini.exe");
+        let claude_cli = roots
+            .user_profile
+            .join(".local")
+            .join("bin")
+            .join("claude.exe");
+        paths.insert(agy_gui.clone());
+        paths.insert(gemini_gui.clone());
+        paths.insert(claude_cli.clone());
         let mut binaries = HashSet::new();
         binaries.insert("codex.cmd".to_string());
         let probe = MockFs {
             existing_paths: paths,
             binaries,
         };
-        let roots = test_roots();
 
         assert_eq!(
-            resolve_launch_target(ProviderId::Antigravity, &probe, &roots),
-            Some(LaunchTarget::GuiApp(PathBuf::from(
-                r"C:\Users\tester\AppData\Local\Programs\Antigravity\Antigravity.exe"
-            )))
+            resolve_launch_target_for_os(
+                ProviderId::Antigravity,
+                &probe,
+                &roots,
+                TargetOs::Windows
+            ),
+            Some(LaunchTarget::GuiApp(agy_gui))
         );
         assert_eq!(
-            resolve_launch_target(ProviderId::GeminiCli, &probe, &roots),
-            Some(LaunchTarget::GuiApp(PathBuf::from(
-                r"C:\Users\tester\AppData\Local\Google\Gemini\Gemini.exe"
-            )))
+            resolve_launch_target_for_os(ProviderId::GeminiCli, &probe, &roots, TargetOs::Windows),
+            Some(LaunchTarget::GuiApp(gemini_gui))
         );
         assert_eq!(
-            resolve_launch_target(ProviderId::ClaudeCode, &probe, &roots),
-            Some(LaunchTarget::TerminalCli(PathBuf::from(
-                r"C:\Users\tester\.local\bin\claude.exe"
-            )))
+            resolve_launch_target_for_os(ProviderId::ClaudeCode, &probe, &roots, TargetOs::Windows),
+            Some(LaunchTarget::TerminalCli(claude_cli))
         );
         assert_eq!(
-            resolve_launch_target(ProviderId::CodexCli, &probe, &roots),
-            Some(LaunchTarget::TerminalCli(PathBuf::from(
-                r"C:\bin\codex.cmd"
-            )))
+            resolve_launch_target_for_os(ProviderId::CodexCli, &probe, &roots, TargetOs::Windows),
+            Some(LaunchTarget::TerminalCli(
+                PathBuf::from("mock-bin").join("codex.cmd")
+            ))
         );
         assert_eq!(
-            resolve_launch_target(ProviderId::Cursor, &probe, &roots),
+            resolve_launch_target_for_os(ProviderId::Cursor, &probe, &roots, TargetOs::Windows),
             None
         );
     }
 
     #[test]
     fn detects_linux_providers_and_resolves_linux_launch_targets() {
+        let roots = DetectionRoots {
+            user_profile: PathBuf::from("/home/tester"),
+            local_app_data: PathBuf::from("/home/tester/.local/share"),
+            roaming_app_data: PathBuf::from("/home/tester/.config"),
+        };
+        let claude_bin = roots.user_profile.join(".local").join("bin").join("claude");
         let mut paths = HashSet::new();
-        paths.insert(PathBuf::from("/home/tester/.local/bin/claude"));
-        paths.insert(PathBuf::from("/home/tester/.gemini/antigravity"));
-        paths.insert(PathBuf::from("/home/tester/.codex"));
-        paths.insert(PathBuf::from("/home/tester/.config/Cursor"));
-        paths.insert(PathBuf::from("/home/tester/.ollama"));
+        paths.insert(claude_bin.clone());
+        paths.insert(roots.user_profile.join(".gemini").join("antigravity"));
+        paths.insert(roots.user_profile.join(".codex"));
+        paths.insert(roots.roaming_app_data.join("Cursor"));
+        paths.insert(roots.user_profile.join(".ollama"));
         let mut binaries = HashSet::new();
         binaries.insert("gemini".to_string());
         binaries.insert("ollama".to_string());
@@ -552,11 +586,6 @@ mod tests {
         let probe = MockFs {
             existing_paths: paths,
             binaries,
-        };
-        let roots = DetectionRoots {
-            user_profile: PathBuf::from("/home/tester"),
-            local_app_data: PathBuf::from("/home/tester/.local/share"),
-            roaming_app_data: PathBuf::from("/home/tester/.config"),
         };
 
         let detected = detect_installed_providers_for_os(&probe, &roots, TargetOs::Linux);
@@ -574,13 +603,13 @@ mod tests {
 
         assert_eq!(
             resolve_launch_target_for_os(ProviderId::ClaudeCode, &probe, &roots, TargetOs::Linux),
-            Some(LaunchTarget::TerminalCli(PathBuf::from(
-                "/home/tester/.local/bin/claude"
-            )))
+            Some(LaunchTarget::TerminalCli(claude_bin))
         );
         assert_eq!(
             resolve_launch_target_for_os(ProviderId::Ollama, &probe, &roots, TargetOs::Linux),
-            Some(LaunchTarget::TerminalCli(PathBuf::from(r"C:\bin\ollama")))
+            Some(LaunchTarget::TerminalCli(
+                PathBuf::from("mock-bin").join("ollama")
+            ))
         );
     }
 }
