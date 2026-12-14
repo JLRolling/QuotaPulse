@@ -10,7 +10,7 @@ use std::path::Path;
 use std::process::Command;
 
 #[cfg(target_os = "linux")]
-use crate::config::constants::FLYOUT_BASE_HEIGHT_PX;
+use crate::config::constants::{FLYOUT_BASE_HEIGHT_PX, STRIP_WINDOW_LABEL};
 #[cfg(target_os = "linux")]
 use crate::config::settings::TaskbarPlacement;
 #[cfg(target_os = "linux")]
@@ -18,9 +18,14 @@ use crate::domain::detector::{resolve_launch_target_for_os, FsProbe, LaunchTarge
 #[cfg(target_os = "linux")]
 use crate::domain::layout::flyout_metrics;
 #[cfg(target_os = "linux")]
-use crate::domain::linux_bar::compute_linux_flyout_position;
+use crate::domain::linux_bar::{
+    compute_linux_flyout_near_strip, compute_linux_flyout_position,
+    compute_linux_strip_logical_size,
+};
 #[cfg(target_os = "linux")]
 use crate::io::fs_probe::{env_detection_roots, WindowsFsProbe};
+#[cfg(target_os = "linux")]
+use crate::models::app_state::AppSnapshot;
 #[cfg(target_os = "linux")]
 use crate::models::provider::{ProviderId, ProviderSnapshot};
 
@@ -89,7 +94,79 @@ fn flyout_logical_height(
     FLYOUT_BASE_HEIGHT_PX + body_height + settings_extra + update_extra
 }
 
-/// Positions and sizes the Linux flyout window within the active monitor bounds.
+/// Creates the floating Clear Glass strip pill window on Linux if not already present.
+#[cfg(target_os = "linux")]
+pub fn ensure_linux_strip_window(app: &tauri::AppHandle, providers: &[ProviderSnapshot]) {
+    use tauri::Manager;
+
+    if app.get_webview_window(STRIP_WINDOW_LABEL).is_some() {
+        return;
+    }
+
+    let (logical_w, logical_h) = compute_linux_strip_logical_size(providers);
+    let builder = tauri::WebviewWindowBuilder::new(
+        app,
+        STRIP_WINDOW_LABEL,
+        tauri::WebviewUrl::App("strip.html".into()),
+    )
+    .title("QuotaPulse Strip")
+    .inner_size(logical_w, logical_h)
+    .min_inner_size(40.0, 24.0)
+    .decorations(false)
+    .transparent(true)
+    .always_on_top(true)
+    .skip_taskbar(true)
+    .resizable(false)
+    .shadow(false)
+    .visible(true);
+
+    let Ok(strip) = builder.build() else {
+        return;
+    };
+    let _ = strip.set_min_size(Some(tauri::LogicalSize::new(40.0, 24.0)));
+    let _ = strip.set_size(tauri::LogicalSize::new(logical_w, logical_h));
+
+    if let Some(mon) = strip
+        .primary_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| strip.current_monitor().ok().flatten())
+    {
+        let scale = mon.scale_factor().max(0.5);
+        let phys_h = (logical_h * scale).round() as i32;
+        let x = mon.position().x + (24.0 * scale).round() as i32;
+        let y =
+            (mon.position().y + mon.size().height as i32 - phys_h - (48.0 * scale).round() as i32)
+                .max(mon.position().y + 12);
+        let _ = strip.set_position(tauri::PhysicalPosition::new(x, y));
+    }
+}
+
+/// Resizes the floating Linux Clear Glass strip window when detected providers change.
+#[cfg(target_os = "linux")]
+pub fn update_linux_strip_window(app: &tauri::AppHandle, snapshot: &AppSnapshot) {
+    use tauri::Manager;
+
+    let Some(strip) = app.get_webview_window(STRIP_WINDOW_LABEL) else {
+        return;
+    };
+    let scale = strip
+        .current_monitor()
+        .ok()
+        .flatten()
+        .map(|m| m.scale_factor().max(0.5))
+        .unwrap_or(1.0);
+    let (logical_w, logical_h) = compute_linux_strip_logical_size(&snapshot.providers);
+    let target_w = (logical_w * scale).round() as u32;
+    let target_h = (logical_h * scale).round() as u32;
+    let current = strip.outer_size().ok();
+    if current.is_none_or(|s| s.width != target_w || s.height != target_h) {
+        let _ = strip.set_min_size(Some(tauri::LogicalSize::new(40.0, 24.0)));
+        let _ = strip.set_size(tauri::PhysicalSize::new(target_w, target_h));
+    }
+}
+
+/// Positions and sizes the Linux flyout window anchored to the floating strip or monitor work area.
 #[cfg(target_os = "linux")]
 pub fn position_flyout_window(
     window: &tauri::WebviewWindow,
@@ -99,6 +176,8 @@ pub fn position_flyout_window(
     _placement: TaskbarPlacement,
     _activate: bool,
 ) {
+    use tauri::Manager;
+
     use crate::config::constants::FLYOUT_WIDTH_PX;
 
     let monitor = window
@@ -114,19 +193,47 @@ pub fn position_flyout_window(
     let phys_w = (FLYOUT_WIDTH_PX * scale).round() as u32;
     let phys_h =
         (flyout_logical_height(providers, settings_open, has_update_banner) * scale).round() as u32;
-    let cursor = window
-        .cursor_position()
-        .ok()
-        .map(|p| (p.x.round() as i32, p.y.round() as i32));
-    let (fx, fy) = compute_linux_flyout_position(
-        mon.position().x,
-        mon.position().y,
-        mon.size().width,
-        mon.size().height,
-        phys_w,
-        phys_h,
-        cursor,
-    );
+
+    let (fx, fy) = if let Some(strip) = window.app_handle().get_webview_window(STRIP_WINDOW_LABEL) {
+        if let (Ok(pos), Ok(size)) = (strip.outer_position(), strip.outer_size()) {
+            compute_linux_flyout_near_strip(
+                pos.x,
+                pos.y,
+                size.width,
+                size.height,
+                mon.position().x,
+                mon.position().y,
+                mon.size().width,
+                mon.size().height,
+                phys_w,
+                phys_h,
+            )
+        } else {
+            compute_linux_flyout_position(
+                mon.position().x,
+                mon.position().y,
+                mon.size().width,
+                mon.size().height,
+                phys_w,
+                phys_h,
+                None,
+            )
+        }
+    } else {
+        let cursor = window
+            .cursor_position()
+            .ok()
+            .map(|p| (p.x.round() as i32, p.y.round() as i32));
+        compute_linux_flyout_position(
+            mon.position().x,
+            mon.position().y,
+            mon.size().width,
+            mon.size().height,
+            phys_w,
+            phys_h,
+            cursor,
+        )
+    };
 
     let _ = window.set_size(tauri::PhysicalSize::new(phys_w, phys_h));
     let _ = window.set_position(tauri::PhysicalPosition::new(fx, fy));

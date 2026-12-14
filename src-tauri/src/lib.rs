@@ -164,12 +164,17 @@ pub fn run() {
                 .build(app)?;
 
             let initial_theme = io::platform::read_theme_tokens();
+            let linux_has_tray = if cfg!(target_os = "linux") {
+                io::linux_tray::has_status_notifier_watcher()
+            } else {
+                true
+            };
             if let Some(flyout) = app.get_webview_window(FLYOUT_WINDOW_LABEL) {
                 io::platform::apply_flyout_glass_effect(&flyout, initial_theme.is_dark);
                 let flyout_handle = flyout.clone();
                 let hide_ts = shared_state.last_flyout_hidden_ms.clone();
                 flyout.on_window_event(move |event| {
-                    if matches!(event, WindowEvent::Focused(false)) {
+                    if linux_has_tray && matches!(event, WindowEvent::Focused(false)) {
                         hide_ts.store(Utc::now().timestamp_millis(), Ordering::Relaxed);
                         let _ = flyout_handle.hide();
                     }
@@ -196,7 +201,18 @@ pub fn run() {
                 if let Ok(guard) = shared_state.inner.try_read() {
                     let initial_snap = guard.clone();
                     drop(guard);
+                    io::linux_desktop::ensure_linux_strip_window(
+                        app.handle(),
+                        &initial_snap.providers,
+                    );
                     io::linux_tray::update_linux_tray_and_waybar(app.handle(), &initial_snap);
+                }
+                if io::linux_tray::should_show_flyout_on_startup() {
+                    let show_app = app.handle().clone();
+                    let show_state = shared_state.clone();
+                    tauri::async_runtime::spawn(async move {
+                        let _ = toggle_flyout_internal(&show_app, &show_state).await;
+                    });
                 }
                 let sock_app = app.handle().clone();
                 let sock_state = shared_state.clone();

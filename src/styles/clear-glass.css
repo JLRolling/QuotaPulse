@@ -51,20 +51,23 @@ body {
 .window-pill {
     height: 32px;
     width: 100%;
-    background: rgba(255, 255, 255, 0.03);
-    border: 1px solid rgba(255, 255, 255, 0.08);
-    border-radius: 8px;
+    background: transparent;
+    border: 0;
 }
 
 :root[data-theme="light"] .window-pill {
-    background: rgba(255, 255, 255, 0.16);
-    border-color: rgba(15, 23, 42, 0.08);
+    background: transparent;
+    border-color: transparent;
 }
 
 .window-pill #pill-root {
     display: flex;
     align-items: stretch;
-    height: 100%;
+    height: 32px;
+    background: var(--qp-surface);
+    border: 1px solid var(--qp-border);
+    border-radius: 10px;
+    overflow: hidden;
 }
 
 .window-pill .slot {
@@ -75,6 +78,33 @@ body {
     gap: 2px;
     min-width: 0;
     padding: 0 9px;
+}
+
+.window-pill .slot-activity {
+    flex: 0 0 32px;
+    align-items: center;
+    padding: 0 6px;
+}
+
+.window-pill .slot-empty {
+    flex-direction: row;
+    align-items: center;
+    gap: 6px;
+}
+
+.window-pill .slot.is-working .slot-icon {
+    color: var(--qp-accent);
+}
+
+.window-pill .slot.is-warning .slot-percent,
+.window-pill .slot.is-warning .bar-short {
+    color: var(--qp-warning);
+}
+
+.window-pill .slot.is-exhausted .slot-percent,
+.window-pill .slot.is-exhausted .bar-short,
+.window-pill .slot.is-exhausted .bar-weekly {
+    color: var(--qp-danger);
 }
 
 .window-pill .slot + .slot {
@@ -151,6 +181,11 @@ body {
     background: var(--qp-surface);
     border: 0;
     border-radius: 0;
+}
+
+.window-flyout.platform-linux {
+    border: 1px solid var(--qp-border);
+    border-radius: 12px;
 }
 
 .window-flyout::before {

@@ -14,6 +14,7 @@ export default defineConfig({
     rollupOptions: {
       input: {
         flyout: resolve(__dirname, 'flyout.html'),
+        strip: resolve(__dirname, 'strip.html'),
       },
     },
   },

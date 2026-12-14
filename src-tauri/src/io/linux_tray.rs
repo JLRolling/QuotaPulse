@@ -3,6 +3,8 @@ use std::fs;
 #[cfg(target_os = "linux")]
 use std::path::PathBuf;
 #[cfg(target_os = "linux")]
+use std::process::Command;
+#[cfg(target_os = "linux")]
 use std::time::{Duration, SystemTime};
 
 #[cfg(target_os = "linux")]
@@ -24,9 +26,11 @@ fn waybar_status_path() -> PathBuf {
     base.join("quotapulse-waybar.json")
 }
 
-/// Updates the Linux `linux-ksni` StatusNotifierItem icon + tooltip and writes atomic Waybar JSON.
+/// Updates the Linux `linux-ksni` StatusNotifierItem icon + tooltip, floating strip, and Waybar JSON.
 #[cfg(target_os = "linux")]
 pub fn update_linux_tray_and_waybar(app: &tauri::AppHandle, snapshot: &AppSnapshot) {
+    crate::io::linux_desktop::update_linux_strip_window(app, snapshot);
+
     let waybar_json = format_waybar_json(snapshot);
     let path = waybar_status_path();
     let tmp = path.with_extension("json.tmp");
@@ -89,6 +93,42 @@ pub fn handle_waybar_cli() -> bool {
         ..Default::default()
     };
     println!("{}", format_waybar_json(&snap));
+    true
+}
+
+/// Returns `true` when `--show` is passed or no D-Bus `StatusNotifierWatcher` tray host is active.
+#[cfg(target_os = "linux")]
+pub fn should_show_flyout_on_startup() -> bool {
+    if std::env::args().any(|a| a == "--show") {
+        return true;
+    }
+    !has_status_notifier_watcher()
+}
+
+/// Checks whether a system tray host owns `org.kde.StatusNotifierWatcher` on the session D-Bus.
+#[cfg(target_os = "linux")]
+pub fn has_status_notifier_watcher() -> bool {
+    let Ok(out) = Command::new("gdbus")
+        .args([
+            "call",
+            "--session",
+            "--dest",
+            "org.freedesktop.DBus",
+            "--object-path",
+            "/org/freedesktop/DBus",
+            "--method",
+            "org.freedesktop.DBus.NameHasOwner",
+            "org.kde.StatusNotifierWatcher",
+        ])
+        .output()
+    else {
+        return false;
+    };
+    out.status.success() && String::from_utf8_lossy(&out.stdout).contains("true")
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn has_status_notifier_watcher() -> bool {
     true
 }
 

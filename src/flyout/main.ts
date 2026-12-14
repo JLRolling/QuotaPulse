@@ -22,6 +22,9 @@ function setupPointerSpotlight(): void {
 }
 
 export async function startFlyout(): Promise<void> {
+    if (navigator.userAgent.includes("Linux")) {
+        document.body.classList.add("platform-linux");
+    }
     const root = document.getElementById("flyout-root") as HTMLElement;
     setupPointerSpotlight();
 

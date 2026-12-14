@@ -1,8 +1,12 @@
 use std::path::Path;
 
+use crate::config::constants::{
+    ACTIVITY_SLOT_WIDTH_PX, PILL_BASE_PADDING_PX, PILL_HEIGHT_PX, PILL_SLOT_WIDTH_PX,
+};
+use crate::domain::layout::SlotKind;
 use crate::domain::quota_status::{provider_quota_severity, QuotaSeverity};
 use crate::models::app_state::AppSnapshot;
-use crate::models::provider::{AgentAttentionState, DisplayMode, ProviderId};
+use crate::models::provider::{AgentAttentionState, DisplayMode, ProviderId, ProviderSnapshot};
 
 const TRAY_ICON_DIM: usize = 32;
 
@@ -378,6 +382,66 @@ pub fn compute_linux_flyout_position(
     }
 }
 
+/// Computes logical `(width, height)` in pixels for the floating Linux Clear Glass strip.
+pub fn compute_linux_strip_logical_size(providers: &[ProviderSnapshot]) -> (f64, f64) {
+    if providers.is_empty() {
+        return (68.0, PILL_HEIGHT_PX);
+    }
+    let slots_width: f64 = providers
+        .iter()
+        .map(|p| match SlotKind::from_provider(p) {
+            SlotKind::Quota => PILL_SLOT_WIDTH_PX,
+            SlotKind::Activity => ACTIVITY_SLOT_WIDTH_PX,
+        })
+        .sum();
+    (
+        (PILL_BASE_PADDING_PX + slots_width).max(68.0),
+        PILL_HEIGHT_PX,
+    )
+}
+
+/// Anchors the Linux flyout directly above or below the floating strip inside monitor bounds.
+#[allow(clippy::too_many_arguments)]
+pub fn compute_linux_flyout_near_strip(
+    strip_x: i32,
+    strip_y: i32,
+    strip_w: u32,
+    strip_h: u32,
+    monitor_x: i32,
+    monitor_y: i32,
+    monitor_w: u32,
+    monitor_h: u32,
+    flyout_w: u32,
+    flyout_h: u32,
+) -> (i32, i32) {
+    let margin = 10_i32;
+    let gap = 8_i32;
+    let fw = flyout_w as i32;
+    let fh = flyout_h as i32;
+    let min_x = monitor_x + margin;
+    let min_y = monitor_y + margin;
+    let max_x = (monitor_x + monitor_w as i32 - fw - margin).max(min_x);
+    let max_y = (monitor_y + monitor_h as i32 - fh - margin).max(min_y);
+
+    let strip_center_x = strip_x + (strip_w as i32) / 2;
+    let monitor_center_x = monitor_x + (monitor_w as i32) / 2;
+    let raw_x = if strip_center_x > monitor_center_x {
+        strip_x + strip_w as i32 - fw
+    } else {
+        strip_x
+    };
+
+    let strip_center_y = strip_y + (strip_h as i32) / 2;
+    let monitor_center_y = monitor_y + (monitor_h as i32) / 2;
+    let raw_y = if strip_center_y >= monitor_center_y {
+        strip_y - gap - fh
+    } else {
+        strip_y + strip_h as i32 + gap
+    };
+
+    (raw_x.clamp(min_x, max_x), raw_y.clamp(min_y, max_y))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -507,5 +571,40 @@ mod tests {
         let (wx, wy) = compute_linux_flyout_position(100, 50, 1280, 720, 328, 340, None);
         assert!(wx >= 100 && wx + 328 <= 1380);
         assert!(wy >= 50 && wy + 340 <= 770);
+    }
+
+    #[test]
+    fn computes_linux_strip_size_and_anchors_flyout_above_or_below_strip() {
+        let providers = vec![
+            provider(
+                ProviderId::ClaudeCode,
+                "Claude",
+                Some(84.0),
+                AgentAttentionState::Idle,
+                DisplayMode::Quota,
+            ),
+            provider(
+                ProviderId::Ollama,
+                "Ollama",
+                None,
+                AgentAttentionState::Working,
+                DisplayMode::Activity,
+            ),
+        ];
+        let (w, h) = compute_linux_strip_logical_size(&providers);
+        assert_eq!((w, h), (118.0, 32.0));
+        assert_eq!(compute_linux_strip_logical_size(&[]), (68.0, 32.0));
+
+        // Strip near bottom-left -> flyout opens directly above strip.
+        let (fx, fy) =
+            compute_linux_flyout_near_strip(24, 990, 150, 32, 0, 0, 1920, 1080, 328, 340);
+        assert_eq!(fx, 24);
+        assert_eq!(fy, 990 - 8 - 340);
+
+        // Strip near top-right -> flyout opens below strip and right-aligns inside monitor.
+        let (fx_top, fy_top) =
+            compute_linux_flyout_near_strip(1740, 20, 150, 32, 0, 0, 1920, 1080, 328, 340);
+        assert_eq!(fx_top, 1740 + 150 - 328);
+        assert_eq!(fy_top, 20 + 32 + 8);
     }
 }

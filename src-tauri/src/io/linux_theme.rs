@@ -12,6 +12,20 @@ use crate::models::theme::ThemeTokens;
 #[cfg(target_os = "linux")]
 const DEFAULT_ACCENT_RGB: (u8, u8, u8) = (96, 205, 255);
 
+#[cfg(target_os = "linux")]
+fn linux_frosted_tokens(is_dark: bool, accent: (u8, u8, u8)) -> ThemeTokens {
+    let mut tokens = ThemeTokens::from_windows_colors(is_dark, accent);
+    // Linux compositors lack Windows DWM blur-behind, so use higher opacity for Clear Glass legibility.
+    if is_dark {
+        tokens.surface_bg = "rgba(18, 24, 34, 0.93)".to_string();
+        tokens.border_color = "rgba(255, 255, 255, 0.18)".to_string();
+    } else {
+        tokens.surface_bg = "rgba(246, 248, 252, 0.94)".to_string();
+        tokens.border_color = "rgba(15, 23, 42, 0.18)".to_string();
+    }
+    tokens
+}
+
 /// Parses XDG Desktop Portal `color-scheme` D-Bus reply (`uint32 1` = dark, `2` = light).
 pub fn parse_portal_color_scheme(output: &str) -> Option<bool> {
     if output.contains("uint32 1") || output.contains(" 1)") || output.trim() == "1" {
@@ -217,7 +231,7 @@ pub fn try_read_linux_theme_tokens() -> Option<ThemeTokens> {
             let lower = out.to_ascii_lowercase();
             if lower.contains("prefer-dark") {
                 is_dark = Some(true);
-            } else if lower.contains("prefer-light") || lower.contains("default") {
+            } else if lower.contains("prefer-light") {
                 is_dark = Some(false);
             }
         }
@@ -247,7 +261,7 @@ pub fn try_read_linux_theme_tokens() -> Option<ThemeTokens> {
         }
     }
 
-    Some(ThemeTokens::from_windows_colors(
+    Some(linux_frosted_tokens(
         is_dark.unwrap_or(true),
         accent.unwrap_or(DEFAULT_ACCENT_RGB),
     ))
@@ -260,7 +274,15 @@ pub fn try_read_linux_theme_tokens() -> Option<ThemeTokens> {
 
 /// Reads Linux theme tokens with a safe dark Clear Glass fallback.
 pub fn read_linux_theme_tokens() -> ThemeTokens {
-    try_read_linux_theme_tokens().unwrap_or_default()
+    #[cfg(target_os = "linux")]
+    {
+        try_read_linux_theme_tokens()
+            .unwrap_or_else(|| linux_frosted_tokens(true, DEFAULT_ACCENT_RGB))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        try_read_linux_theme_tokens().unwrap_or_default()
+    }
 }
 
 #[cfg(test)]

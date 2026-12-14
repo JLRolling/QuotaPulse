@@ -36,8 +36,9 @@ pub const WINDOWS_RUN_REG_PATH: &str = r"Software\Microsoft\Windows\CurrentVersi
 /// Registry value name for QuotaPulse autostart.
 pub const AUTOSTART_VALUE_NAME: &str = "QuotaPulse";
 
-/// Tauri flyout window label.
+/// Tauri flyout and Linux floating strip window labels.
 pub const FLYOUT_WINDOW_LABEL: &str = "flyout";
+pub const STRIP_WINDOW_LABEL: &str = "strip";
 
 /// Logical pill dimensions per detected provider slot.
 pub const PILL_SLOT_WIDTH_PX: f64 = 74.0;
