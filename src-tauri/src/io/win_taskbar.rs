@@ -289,7 +289,21 @@ pub fn focus_provider_window(provider: ProviderId) -> Result<(), String> {
     let targets: &[&str] = match provider {
         ProviderId::Antigravity => &["Antigravity.exe"],
         ProviderId::Cursor => &["Cursor.exe"],
-        ProviderId::ClaudeCode | ProviderId::CodexCli | ProviderId::GeminiCli => &[
+        ProviderId::GeminiCli => &[
+            "Gemini.exe",
+            "WindowsTerminal.exe",
+            "Code.exe",
+            "wezterm-gui.exe",
+            "alacritty.exe",
+            "Warp.exe",
+            "tabby.exe",
+            "ghostty.exe",
+            "OpenConsole.exe",
+            "cmd.exe",
+            "pwsh.exe",
+            "powershell.exe",
+        ],
+        ProviderId::ClaudeCode | ProviderId::CodexCli => &[
             "WindowsTerminal.exe",
             "Code.exe",
             "wezterm-gui.exe",

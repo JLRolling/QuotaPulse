@@ -49,7 +49,10 @@ fn is_provider_installed(id: ProviderId, probe: &dyn FsProbe, roots: &DetectionR
                 || probe.exists(&roots.user_profile.join(".codex"))
         }
         ProviderId::GeminiCli => {
-            probe.find_in_path("gemini.exe").is_some() || probe.find_in_path("gemini.cmd").is_some()
+            probe.find_in_path("gemini.exe").is_some()
+                || probe.find_in_path("gemini.cmd").is_some()
+                || probe.exists(&roots.local_app_data.join(r"Google\Gemini\Gemini.exe"))
+                || probe.exists(&roots.roaming_app_data.join("gemini"))
         }
         ProviderId::Cursor => {
             probe.find_in_path("cursor.exe").is_some()
@@ -161,5 +164,20 @@ mod tests {
 
         let detected = detect_installed_providers(&probe, &test_roots());
         assert_eq!(detected, vec![ProviderId::ClaudeCode]);
+    }
+
+    #[test]
+    fn detects_google_gemini_desktop_when_installed() {
+        let mut paths = HashSet::new();
+        paths.insert(PathBuf::from(
+            r"C:\Users\tester\AppData\Local\Google\Gemini\Gemini.exe",
+        ));
+        let probe = MockFs {
+            existing_paths: paths,
+            binaries: HashSet::new(),
+        };
+
+        let detected = detect_installed_providers(&probe, &test_roots());
+        assert_eq!(detected, vec![ProviderId::GeminiCli]);
     }
 }

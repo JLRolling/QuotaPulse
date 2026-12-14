@@ -21,7 +21,7 @@ impl ProviderId {
             Self::ClaudeCode => "Claude",
             Self::Antigravity => "Antigravity",
             Self::CodexCli => "Codex",
-            Self::GeminiCli => "Gemini CLI",
+            Self::GeminiCli => "Gemini",
             Self::Cursor => "Cursor",
         }
     }
