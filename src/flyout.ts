@@ -88,7 +88,6 @@ function quotaRow(window: QuotaWindow_Serialize, t: UiDictionary): HTMLElement {
 }
 
 function focusProvider(provider: ProviderSnapshot_Serialize, t: UiDictionary): void {
-    if (!provider.canFocusWindow) return;
     errorBanner = null;
     void commands.focusProvider(provider.id).catch((err) => {
         const msg = err instanceof Error ? err.message : String(err);
@@ -100,7 +99,6 @@ function focusProvider(provider: ProviderSnapshot_Serialize, t: UiDictionary): v
 function providerSection(provider: ProviderSnapshot_Serialize, t: UiDictionary): HTMLElement {
     const classes = ["provider"];
     if (provider.attention === "working") classes.push("provider-working");
-    if (!provider.canFocusWindow) classes.push("is-static");
     const section = h(
         "section",
         classes.join(" "),
@@ -119,20 +117,20 @@ function providerSection(provider: ProviderSnapshot_Serialize, t: UiDictionary):
     );
     section.dataset.focusKey = `provider:${provider.id}`;
     section.setAttribute("role", "button");
-    section.setAttribute("aria-label", t.focusActionHint(provider.name));
-    if (provider.canFocusWindow) {
-        section.tabIndex = 0;
-        section.addEventListener("click", () => focusProvider(provider, t));
-        section.addEventListener("keydown", (event) => {
-            if (event.key === "Enter" || event.key === " ") {
-                event.preventDefault();
-                focusProvider(provider, t);
-            }
-        });
-    } else {
-        section.tabIndex = -1;
-        section.setAttribute("aria-disabled", "true");
-    }
+    section.setAttribute(
+        "aria-label",
+        provider.canFocusWindow
+            ? t.focusActionHint(provider.name)
+            : t.launchActionHint(provider.name),
+    );
+    section.tabIndex = 0;
+    section.addEventListener("click", () => focusProvider(provider, t));
+    section.addEventListener("keydown", (event) => {
+        if (event.key === "Enter" || event.key === " ") {
+            event.preventDefault();
+            focusProvider(provider, t);
+        }
+    });
     return section;
 }
 

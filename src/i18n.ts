@@ -22,6 +22,7 @@ export interface UiDictionary {
     localFallback: string;
     cachedBadge: string;
     focusActionHint: (name: string) => string;
+    launchActionHint: (name: string) => string;
     settingErrorPrefix: string;
     focusErrorPrefix: string;
     progressAria: (label: string, percentText: string) => string;
@@ -75,6 +76,7 @@ const EN_DICT: UiDictionary = {
     localFallback: "Local",
     cachedBadge: "Cached",
     focusActionHint: (name) => `Focus ${name} window`,
+    launchActionHint: (name) => `Open ${name}`,
     settingErrorPrefix: "Setting update failed",
     focusErrorPrefix: "Unable to focus window",
     progressAria: (label, percentText) => `${label}: ${percentText}`,
@@ -118,6 +120,7 @@ const PL_DICT: UiDictionary = {
     localFallback: "Lokalny",
     cachedBadge: "Z cache",
     focusActionHint: (name) => `Przejdź do okna ${name}`,
+    launchActionHint: (name) => `Uruchom ${name}`,
     settingErrorPrefix: "Nie udało się zapisać ustawienia",
     focusErrorPrefix: "Nie można aktywować okna",
     progressAria: (label, percentText) => `${label}: ${percentText}`,

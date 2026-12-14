@@ -1,6 +1,6 @@
 [package]
 name = "quotapulse"
-version = "0.2.3"
+version = "0.2.4"
 description = "Minimalist Windows 11 left-taskbar Clear Glass AI quota & attention monitor"
 edition = "2021"
 

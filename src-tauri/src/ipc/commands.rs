@@ -168,10 +168,30 @@ pub async fn hide_flyout(app: AppHandle, state: State<'_, SharedState>) -> Resul
 }
 
 #[tauri::command]
-pub async fn focus_provider(provider_id: ProviderId) -> Result<(), String> {
+pub async fn focus_provider(
+    provider_id: ProviderId,
+    app: AppHandle,
+    state: State<'_, SharedState>,
+) -> Result<(), String> {
     tokio::task::spawn_blocking(move || focus_provider_window(provider_id))
         .await
-        .map_err(|e| format!("focus task failed: {e}"))?
+        .map_err(|e| format!("focus task failed: {e}"))??;
+
+    if let Some(flyout) = app.get_webview_window(FLYOUT_WINDOW_LABEL) {
+        let _ = flyout.hide();
+        state
+            .last_flyout_hidden_ms
+            .store(Utc::now().timestamp_millis(), Ordering::Relaxed);
+    }
+
+    let app_clone = app.clone();
+    let state_clone = state.inner().clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(1800)).await;
+        let _ = refresh_snapshot_internal(&app_clone, &state_clone).await;
+    });
+
+    Ok(())
 }
 
 #[tauri::command]

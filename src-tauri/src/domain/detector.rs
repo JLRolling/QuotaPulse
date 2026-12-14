@@ -16,6 +16,84 @@ pub struct DetectionRoots {
     pub roaming_app_data: PathBuf,
 }
 
+/// Executable resolution mode for launching an unopened AI tool.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LaunchTarget {
+    GuiApp(PathBuf),
+    TerminalCli(PathBuf),
+}
+
+/// Resolves the preferred launch executable for an installed provider.
+pub fn resolve_launch_target(
+    id: ProviderId,
+    probe: &dyn FsProbe,
+    roots: &DetectionRoots,
+) -> Option<LaunchTarget> {
+    match id {
+        ProviderId::ClaudeCode => {
+            if let Some(cli) = probe
+                .find_in_path("claude.exe")
+                .or_else(|| probe.find_in_path("claude.cmd"))
+            {
+                return Some(LaunchTarget::TerminalCli(cli));
+            }
+            let local_cli = roots.user_profile.join(r".local\bin\claude.exe");
+            if probe.exists(&local_cli) {
+                return Some(LaunchTarget::TerminalCli(local_cli));
+            }
+            let npm_cli = roots.roaming_app_data.join(r"npm\claude.cmd");
+            if probe.exists(&npm_cli) {
+                return Some(LaunchTarget::TerminalCli(npm_cli));
+            }
+            let desktop = roots.local_app_data.join(r"AnthropicClaude\claude.exe");
+            probe
+                .exists(&desktop)
+                .then_some(LaunchTarget::GuiApp(desktop))
+        }
+        ProviderId::Antigravity => {
+            let gui = roots
+                .local_app_data
+                .join(r"Programs\Antigravity\Antigravity.exe");
+            if probe.exists(&gui) {
+                return Some(LaunchTarget::GuiApp(gui));
+            }
+            probe
+                .find_in_path("agy.exe")
+                .or_else(|| probe.find_in_path("agy.cmd"))
+                .map(LaunchTarget::TerminalCli)
+        }
+        ProviderId::CodexCli => probe
+            .find_in_path("codex.exe")
+            .or_else(|| probe.find_in_path("codex.cmd"))
+            .or_else(|| {
+                let npm = roots.roaming_app_data.join(r"npm\codex.cmd");
+                probe.exists(&npm).then_some(npm)
+            })
+            .map(LaunchTarget::TerminalCli),
+        ProviderId::GeminiCli => {
+            let desktop = roots.local_app_data.join(r"Google\Gemini\Gemini.exe");
+            if probe.exists(&desktop) {
+                return Some(LaunchTarget::GuiApp(desktop));
+            }
+            probe
+                .find_in_path("gemini.exe")
+                .or_else(|| probe.find_in_path("gemini.cmd"))
+                .or_else(|| {
+                    let npm = roots.roaming_app_data.join(r"npm\gemini.cmd");
+                    probe.exists(&npm).then_some(npm)
+                })
+                .map(LaunchTarget::TerminalCli)
+        }
+        ProviderId::Cursor => {
+            let gui = roots.local_app_data.join(r"Programs\cursor\Cursor.exe");
+            if probe.exists(&gui) {
+                return Some(LaunchTarget::GuiApp(gui));
+            }
+            probe.find_in_path("cursor.exe").map(LaunchTarget::GuiApp)
+        }
+    }
+}
+
 /// Detects all installed AI tools on the local Windows machine in canonical order.
 pub fn detect_installed_providers(probe: &dyn FsProbe, roots: &DetectionRoots) -> Vec<ProviderId> {
     ProviderId::ALL
@@ -179,5 +257,53 @@ mod tests {
 
         let detected = detect_installed_providers(&probe, &test_roots());
         assert_eq!(detected, vec![ProviderId::GeminiCli]);
+    }
+
+    #[test]
+    fn resolves_gui_or_terminal_launch_targets_for_providers() {
+        let mut paths = HashSet::new();
+        paths.insert(PathBuf::from(
+            r"C:\Users\tester\AppData\Local\Programs\Antigravity\Antigravity.exe",
+        ));
+        paths.insert(PathBuf::from(
+            r"C:\Users\tester\AppData\Local\Google\Gemini\Gemini.exe",
+        ));
+        paths.insert(PathBuf::from(r"C:\Users\tester\.local\bin\claude.exe"));
+        let mut binaries = HashSet::new();
+        binaries.insert("codex.cmd".to_string());
+        let probe = MockFs {
+            existing_paths: paths,
+            binaries,
+        };
+        let roots = test_roots();
+
+        assert_eq!(
+            resolve_launch_target(ProviderId::Antigravity, &probe, &roots),
+            Some(LaunchTarget::GuiApp(PathBuf::from(
+                r"C:\Users\tester\AppData\Local\Programs\Antigravity\Antigravity.exe"
+            )))
+        );
+        assert_eq!(
+            resolve_launch_target(ProviderId::GeminiCli, &probe, &roots),
+            Some(LaunchTarget::GuiApp(PathBuf::from(
+                r"C:\Users\tester\AppData\Local\Google\Gemini\Gemini.exe"
+            )))
+        );
+        assert_eq!(
+            resolve_launch_target(ProviderId::ClaudeCode, &probe, &roots),
+            Some(LaunchTarget::TerminalCli(PathBuf::from(
+                r"C:\Users\tester\.local\bin\claude.exe"
+            )))
+        );
+        assert_eq!(
+            resolve_launch_target(ProviderId::CodexCli, &probe, &roots),
+            Some(LaunchTarget::TerminalCli(PathBuf::from(
+                r"C:\bin\codex.cmd"
+            )))
+        );
+        assert_eq!(
+            resolve_launch_target(ProviderId::Cursor, &probe, &roots),
+            None
+        );
     }
 }

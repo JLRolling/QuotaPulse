@@ -435,10 +435,54 @@ pub fn focus_provider_window(provider: ProviderId) -> Result<(), String> {
         }
     }
 
-    Err(format!(
-        "No visible window found for {}",
-        provider.display_name()
-    ))
+    Err("Windows failed to bring target window to focus".to_string())
+        .or_else(|_| launch_provider(provider))
+}
+
+#[cfg(windows)]
+fn launch_provider(provider: ProviderId) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    use std::process::Command;
+
+    use crate::domain::detector::{resolve_launch_target, FsProbe, LaunchTarget};
+    use crate::io::fs_probe::{env_detection_roots, WindowsFsProbe};
+
+    const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
+
+    let roots = env_detection_roots();
+    let probe = WindowsFsProbe;
+    let target = resolve_launch_target(provider, &probe, &roots)
+        .ok_or_else(|| format!("No launchable binary found for {}", provider.display_name()))?;
+
+    match target {
+        LaunchTarget::GuiApp(exe) => Command::new(&exe)
+            .current_dir(&roots.user_profile)
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| format!("Failed to start {}: {e}", provider.display_name())),
+        LaunchTarget::TerminalCli(cli) => {
+            if let Some(wt) = probe.find_in_path("wt.exe") {
+                Command::new(wt)
+                    .arg("-d")
+                    .arg(&roots.user_profile)
+                    .arg("cmd.exe")
+                    .arg("/k")
+                    .arg(&cli)
+                    .spawn()
+                    .map(|_| ())
+                    .map_err(|e| format!("Failed to start {}: {e}", provider.display_name()))
+            } else {
+                Command::new("cmd.exe")
+                    .arg("/k")
+                    .arg(&cli)
+                    .current_dir(&roots.user_profile)
+                    .creation_flags(CREATE_NEW_CONSOLE)
+                    .spawn()
+                    .map(|_| ())
+                    .map_err(|e| format!("Failed to start {}: {e}", provider.display_name()))
+            }
+        }
+    }
 }
 
 #[cfg(not(windows))]
