@@ -82,7 +82,7 @@
 | Platform | Target Integration | Status |
 | :--- | :--- | :--- |
 | **Windows 11 x64** | Native `Shell_TrayWnd` Clear Glass strip + DWM blur-behind flyout + NSIS/Portable | **Released (`v0.3.0`)** |
-| **Linux (Wayland & X11)** | StatusNotifierItem / AppIndicator tray strip + GTK/Layer-Shell transparent flyout + `.AppImage` / `.deb` | **In Development** |
+| **Linux (Wayland & X11)** | `linux-ksni` StatusNotifierItem dynamic tray + Waybar JSON (`--waybar`) + Clear Glass flyout + `.AppImage` / `.deb` | **CI Verified (`dev` / `v0.4.0`)** |
 | **macOS (Apple Silicon & Intel)** | Native Menu Bar (`NSStatusItem`) + Clear Glass Popover (`NSVisualEffectView`) + `.dmg` | **Planned** |
 
 ---
@@ -101,18 +101,44 @@
 
 ---
 
+## Install or Run (Linux Wayland & X11)
+
+QuotaPulse runs across GNOME, KDE Plasma, Hyprland, Sway, XFCE, and i3 via `linux-ksni` StatusNotifierItem (dynamic 32x32 RGBA badge icon + multi-provider tooltip + left-click flyout) and optional **Waybar / Polybar** JSON integration.
+
+1. Download `QuotaPulse-linux-x86_64.AppImage` (supports 1-click SHA-256 self-update) or `QuotaPulse-linux-amd64.deb` (`sudo apt install ./QuotaPulse-linux-amd64.deb`).
+2. **Optional Waybar custom module (`~/.config/waybar/config.jsonc`):**
+   ```jsonc
+   "custom/quotapulse": {
+     "exec": "quotapulse --waybar",
+     "return-type": "json",
+     "interval": 5,
+     "on-click": "quotapulse"
+   }
+   ```
+   Running `quotapulse` when an instance is already active sends `TOGGLE` over `$XDG_RUNTIME_DIR/quotapulse.sock` to open or close the Clear Glass flyout.
+
+---
+
 ## Build from Source
 
-Requirements: **Rust (stable)**, **Node.js 22+**, **Windows 11 SDK / MSVC Build Tools**.
+Requirements: **Rust (stable)**, **Node.js 22+**, plus **Windows 11 SDK / MSVC Build Tools** (Windows) or **WebKit2GTK 4.1 + AppIndicator dev headers** (Linux).
 
 ```powershell
 npm install
 
-# Build standalone portable executable
+# Windows standalone portable executable
 npm run tauri build -- --no-bundle
 
-# Build NSIS interactive installer (Windows x64)
+# Windows NSIS interactive installer (x64)
 npm run tauri build -- --bundles nsis
+```
+
+```bash
+# Ubuntu / Debian prerequisites
+sudo apt install libwebkit2gtk-4.1-dev build-essential libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
+
+npm install
+npm run tauri build -- --bundles deb,appimage
 ```
 
 ---
@@ -123,10 +149,10 @@ QuotaPulse follows a strict 4-layer modular design with compile-time Rust-to-Typ
 
 ```text
 src-tauri/src/
-├── config/      # Constants & atomic JSON settings (%LOCALAPPDATA%\QuotaPulse)
+├── config/      # Constants & atomic JSON settings (%LOCALAPPDATA%\QuotaPulse / ~/.local/share/QuotaPulse)
 ├── models/      # ProviderSnapshot, DisplayMode, QuotaWindow, ThemeTokens, AppSnapshot
-├── domain/      # OS-free logic: detection, parsers, Ollama loopback/PS, quota thresholds, layout math, semver updater
-├── io/          # Win32 Shell_TrayWnd strip (GdiPlus cache), vector logos, DWM glass, singleton mutex, locale, adapters
+├── domain/      # OS-free logic: detection (Windows/Linux), parsers, Ollama loopback/PS, quota thresholds, layout/Waybar math, semver updater
+├── io/          # Platform facade + Win32 Shell_TrayWnd strip / Linux ksni+Waybar+Portal/GTK+POSIX sh hooks + adapters
 └── ipc/         # Tauri v2 typed commands & live snapshot/theme events
 src/
 ├── flyout/      # Modular flyout renderer, sections (Quota + Activity-Only), pointer spotlight, state
