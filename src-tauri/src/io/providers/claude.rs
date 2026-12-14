@@ -188,10 +188,7 @@ fn query_claude_oauth_usage_cached(
                 c.get(OAUTH_USAGE_URL)
                     .header("Authorization", format!("Bearer {access_token}"))
                     .header("anthropic-beta", "oauth-2025-04-20")
-                    .header(
-                        "User-Agent",
-                        concat!("QuotaPulse/", env!("CARGO_PKG_VERSION")),
-                    )
+                    .header("User-Agent", "claude-code/2.1.0")
                     .send()
             }) {
                 Ok(resp) if resp.status().is_success() => match resp.text() {
