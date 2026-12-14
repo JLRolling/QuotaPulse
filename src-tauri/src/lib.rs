@@ -20,9 +20,9 @@ use tauri_specta::{collect_commands, collect_events, Builder, Event};
 use crate::config::constants::{FLYOUT_WINDOW_LABEL, TASKBAR_WATCH_INTERVAL_MS};
 use crate::config::settings::{app_data_dir, load_settings_from};
 use crate::ipc::commands::{
-    focus_provider, get_snapshot, get_theme_tokens, hide_flyout, hide_flyout_hover_internal,
-    refresh_now, refresh_snapshot_internal, set_autostart, set_claude_hooks,
-    set_flyout_settings_open, show_flyout_hover_internal, toggle_flyout, toggle_flyout_internal,
+    focus_provider, get_snapshot, get_theme_tokens, hide_flyout, refresh_now,
+    refresh_snapshot_internal, set_autostart, set_claude_hooks, set_flyout_settings_open,
+    toggle_flyout, toggle_flyout_internal,
 };
 use crate::models::app_state::{AppSnapshot, SharedState};
 use crate::models::theme::ThemeTokens;
@@ -98,11 +98,7 @@ pub fn run() {
                 .build(app)?;
 
             let initial_theme = io::win_theme::read_windows_theme_tokens();
-            let mut flyout_hwnd_raw: isize = 0;
             if let Some(flyout) = app.get_webview_window(FLYOUT_WINDOW_LABEL) {
-                if let Ok(h) = flyout.hwnd() {
-                    flyout_hwnd_raw = h.0 as isize;
-                }
                 io::win_theme::apply_clear_glass_effect(&flyout, initial_theme.is_dark);
                 let flyout_handle = flyout.clone();
                 let hide_ts = shared_state.last_flyout_hidden_ms.clone();
@@ -114,29 +110,10 @@ pub fn run() {
                 });
             }
 
-            // Spawn BatteryHub-style native layered child strip inside Shell_TrayWnd (zero background, hover reveal).
-            let hover_in_app = app.handle().clone();
-            let hover_in_state = shared_state.clone();
-            let hover_out_app = app.handle().clone();
-            let hover_out_state = shared_state.clone();
+            // Spawn BatteryHub-style native layered child strip inside Shell_TrayWnd (click to open flyout).
             let click_app = app.handle().clone();
             let click_state = shared_state.clone();
             io::win_taskbar_strip::start_taskbar_strip(io::win_taskbar_strip::StripCallbacks {
-                flyout_hwnd_raw,
-                on_hover_enter: Box::new(move || {
-                    let handle = hover_in_app.clone();
-                    let st = hover_in_state.clone();
-                    tauri::async_runtime::spawn(async move {
-                        show_flyout_hover_internal(&handle, &st).await;
-                    });
-                }),
-                on_hover_leave: Box::new(move || {
-                    let handle = hover_out_app.clone();
-                    let st = hover_out_state.clone();
-                    tauri::async_runtime::spawn(async move {
-                        hide_flyout_hover_internal(&handle, &st).await;
-                    });
-                }),
                 on_click: Box::new(move || {
                     let handle = click_app.clone();
                     let st = click_state.clone();

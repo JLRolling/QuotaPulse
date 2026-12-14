@@ -57,43 +57,6 @@ pub async fn refresh_snapshot_internal(app: &AppHandle, state: &SharedState) -> 
     snapshot
 }
 
-/// Shows the flyout popover on mouse hover without stealing focus from active apps.
-pub async fn show_flyout_hover_internal(app: &AppHandle, state: &SharedState) {
-    let Some(flyout) = app.get_webview_window(FLYOUT_WINDOW_LABEL) else {
-        return;
-    };
-    if flyout.is_visible().unwrap_or(false) {
-        return;
-    }
-    let snapshot = state.inner.read().await.clone();
-    let total_rows: usize = snapshot.providers.iter().map(|p| p.windows.len()).sum();
-    let settings_open = state.settings_open.load(Ordering::Relaxed);
-    position_flyout_window(
-        &flyout,
-        snapshot.providers.len().max(1),
-        total_rows,
-        settings_open,
-        false,
-    );
-    let _ = flyout.show();
-}
-
-/// Hides the hover-opened flyout when cursor leaves both strip and flyout (unless pinned/focused).
-pub async fn hide_flyout_hover_internal(app: &AppHandle, state: &SharedState) {
-    let Some(flyout) = app.get_webview_window(FLYOUT_WINDOW_LABEL) else {
-        return;
-    };
-    if state.settings_open.load(Ordering::Relaxed) || flyout.is_focused().unwrap_or(false) {
-        return;
-    }
-    if flyout.is_visible().unwrap_or(false) {
-        let _ = flyout.hide();
-        state
-            .last_flyout_hidden_ms
-            .store(Utc::now().timestamp_millis(), Ordering::Relaxed);
-    }
-}
-
 /// Toggles the flyout popover from either the native Win32 taskbar strip click or IPC.
 pub async fn toggle_flyout_internal(app: &AppHandle, state: &SharedState) -> Result<bool, String> {
     let flyout = app
@@ -102,10 +65,6 @@ pub async fn toggle_flyout_internal(app: &AppHandle, state: &SharedState) -> Res
 
     let is_visible = flyout.is_visible().unwrap_or(false);
     if is_visible {
-        if !flyout.is_focused().unwrap_or(false) {
-            let _ = flyout.set_focus();
-            return Ok(true);
-        }
         let _ = flyout.hide();
         state
             .last_flyout_hidden_ms

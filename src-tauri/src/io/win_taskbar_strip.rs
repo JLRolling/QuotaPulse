@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
 use std::sync::Mutex;
 
 use crate::domain::layout::{compute_pill_local_rect, PixelRect};
@@ -11,7 +11,7 @@ use std::ffi::c_void;
 #[cfg(windows)]
 use windows::core::{w, PCWSTR};
 #[cfg(windows)]
-use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, SIZE, WPARAM};
 #[cfg(windows)]
 use windows::Win32::Graphics::Gdi::{
     CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GdiFlush, GetDC, ReleaseDC,
@@ -34,18 +34,18 @@ use windows::Win32::Graphics::GdiPlus::{
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 #[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetCursorPos, GetMessageW, GetParent,
-    GetWindowRect, KillTimer, LoadCursorW, PostMessageW, RegisterClassExW, SetParent, SetTimer,
-    SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage, UpdateLayeredWindow, GWL_STYLE,
-    HWND_TOP, IDC_HAND, MSG, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE, ULW_ALPHA, WM_APP, WM_LBUTTONUP,
-    WM_MOUSEMOVE, WM_TIMER, WNDCLASSEXW, WS_CHILD, WS_CLIPSIBLINGS, WS_EX_LAYERED,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE,
+    CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, GetParent, KillTimer,
+    LoadCursorW, PostMessageW, RegisterClassExW, SetParent, SetTimer, SetWindowLongPtrW,
+    SetWindowPos, ShowWindow, TranslateMessage, UpdateLayeredWindow, GWL_STYLE, HWND_TOP, IDC_HAND,
+    MSG, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
+    SW_HIDE, SW_SHOWNOACTIVATE, ULW_ALPHA, WM_APP, WM_LBUTTONUP, WM_TIMER, WNDCLASSEXW, WS_CHILD,
+    WS_CLIPSIBLINGS, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE,
 };
 
 const WM_APP_RENDER: u32 = WM_APP + 1;
-const HOVER_TIMER_ID: usize = 1;
-const HOVER_CHECK_MS: u32 = 100;
+const ANIM_TIMER_ID: usize = 2;
+const ANIM_FRAME_MS: u32 = 65;
+const ANIM_STEPS: u32 = 28;
 const PIXEL_FORMAT_32BPP_PARGB: i32 = 0x000E_200B;
 
 struct StripPayload {
@@ -56,17 +56,14 @@ struct StripPayload {
     fullscreen: bool,
 }
 
-/// Callbacks wired from Tauri for BatteryHub-style hover reveal and click toggle.
+/// Click callback wired from Tauri to toggle the flyout popover.
 pub struct StripCallbacks {
-    pub flyout_hwnd_raw: isize,
-    pub on_hover_enter: Box<dyn Fn() + Send + Sync>,
-    pub on_hover_leave: Box<dyn Fn() + Send + Sync>,
     pub on_click: Box<dyn Fn() + Send + Sync>,
 }
 
 static STRIP_HWND: AtomicIsize = AtomicIsize::new(0);
-static FLYOUT_HWND: AtomicIsize = AtomicIsize::new(0);
-static IS_HOVERING: AtomicBool = AtomicBool::new(false);
+static ANIM_ACTIVE: AtomicBool = AtomicBool::new(false);
+static ANIM_PHASE: AtomicU32 = AtomicU32::new(0);
 static LATEST_PAYLOAD: Mutex<Option<StripPayload>> = Mutex::new(None);
 static CALLBACKS: Mutex<Option<StripCallbacks>> = Mutex::new(None);
 
@@ -153,7 +150,9 @@ unsafe fn draw_provider_icon(
 struct StripDrawStyle {
     height: f32,
     scale: f32,
+    phase: f32,
     text_color: u32,
+    accent_rgb: (u8, u8, u8),
     accent_color: u32,
     accent_muted_color: u32,
     track_color: u32,
@@ -176,20 +175,43 @@ unsafe fn draw_slot(
 
     draw_provider_icon(g, provider.id, slot_x + pad_x, top_y, s, style.text_color);
 
-    if provider.attention == AgentAttentionState::NeedsInput {
-        let mut dot_brush: *mut GpSolidFill = std::ptr::null_mut();
-        if GdipCreateSolidFill(style.attention_color, &mut dot_brush).0 == 0 && !dot_brush.is_null()
-        {
-            let _ = GdipFillEllipse(
-                g,
-                dot_brush.cast(),
-                slot_x + pad_x + 11.5 * s,
-                top_y - 1.0 * s,
-                5.0 * s,
-                5.0 * s,
-            );
-            let _ = GdipDeleteBrush(dot_brush.cast());
+    match provider.attention {
+        AgentAttentionState::NeedsInput => {
+            let mut dot_brush: *mut GpSolidFill = std::ptr::null_mut();
+            if GdipCreateSolidFill(style.attention_color, &mut dot_brush).0 == 0
+                && !dot_brush.is_null()
+            {
+                let _ = GdipFillEllipse(
+                    g,
+                    dot_brush.cast(),
+                    slot_x + pad_x + 11.5 * s,
+                    top_y - 1.0 * s,
+                    5.0 * s,
+                    5.0 * s,
+                );
+                let _ = GdipDeleteBrush(dot_brush.cast());
+            }
         }
+        AgentAttentionState::Working => {
+            // Smooth breathing accent dot while the AI agent is actively generating.
+            let wave = ((style.phase * std::f32::consts::TAU).sin() * 0.5 + 0.5).clamp(0.0, 1.0);
+            let alpha = (95.0 + 160.0 * wave) as u8;
+            let (ar, ag, ab) = style.accent_rgb;
+            let dot_col = argb(alpha, ar, ag, ab);
+            let mut dot_brush: *mut GpSolidFill = std::ptr::null_mut();
+            if GdipCreateSolidFill(dot_col, &mut dot_brush).0 == 0 && !dot_brush.is_null() {
+                let _ = GdipFillEllipse(
+                    g,
+                    dot_brush.cast(),
+                    slot_x + pad_x + 11.5 * s,
+                    top_y - 1.0 * s,
+                    4.5 * s,
+                    4.5 * s,
+                );
+                let _ = GdipDeleteBrush(dot_brush.cast());
+            }
+        }
+        AgentAttentionState::Idle => {}
     }
 
     let pct_text = match provider.primary_percent {
@@ -243,6 +265,19 @@ unsafe fn draw_slot(
         }
     }
 
+    if provider.attention == AgentAttentionState::Working {
+        // Subtle sweeping luminous pulse across the 5h track while the agent is actively working.
+        let pulse_w = (bar_w * 0.28).max(8.0 * s);
+        let travel = bar_w - pulse_w;
+        let pulse_x = bar_x + travel * style.phase;
+        let pulse_col = argb(210, 225, 246, 255);
+        let mut pb: *mut GpSolidFill = std::ptr::null_mut();
+        if GdipCreateSolidFill(pulse_col, &mut pb).0 == 0 && !pb.is_null() {
+            let _ = GdipFillRectangle(g, pb.cast(), pulse_x, bar1_y, pulse_w, bar1_h);
+            let _ = GdipDeleteBrush(pb.cast());
+        }
+    }
+
     if let Some(p7) = provider.weekly_percent {
         let fill_w = bar_w * ((p7.clamp(0.0, 100.0) as f32) / 100.0);
         if fill_w > 0.5 {
@@ -283,15 +318,25 @@ unsafe fn render_layered_strip(hwnd: HWND, payload: &StripPayload) {
         return;
     }
 
+    let any_working = payload
+        .snapshot
+        .providers
+        .iter()
+        .any(|p| p.attention == AgentAttentionState::Working);
+    if any_working && !ANIM_ACTIVE.swap(true, Ordering::AcqRel) {
+        let _ = SetTimer(Some(hwnd), ANIM_TIMER_ID, ANIM_FRAME_MS, None);
+    } else if !any_working && ANIM_ACTIVE.swap(false, Ordering::AcqRel) {
+        let _ = KillTimer(Some(hwnd), ANIM_TIMER_ID);
+    }
+
     let target_parent = HWND(payload.tray_hwnd_raw as *mut c_void);
     attach_to_tray(hwnd, target_parent);
 
     let w = payload.rect.width.max(1);
     let h = payload.rect.height.max(1);
     let s = payload.scale.max(0.5) as f32;
+    let phase = (ANIM_PHASE.load(Ordering::Relaxed) % ANIM_STEPS) as f32 / (ANIM_STEPS as f32);
 
-    // Position the WS_CHILD in Shell_TrayWnd client coordinates BEFORE UpdateLayeredWindow
-    // and pass None for pptdst in UpdateLayeredWindow so Win32 never shifts it off-screen.
     let _ = SetWindowPos(
         hwnd,
         Some(HWND_TOP),
@@ -344,13 +389,14 @@ unsafe fn render_layered_strip(hwnd: HWND, payload: &StripPayload) {
     {
         let mut g: *mut GpGraphics = std::ptr::null_mut();
         if GdipGetImageGraphicsContext(gp_bmp.cast::<GpImage>(), &mut g).0 == 0 && !g.is_null() {
-            // Alpha = 1 (0.4%) keeps the strip completely transparent while ensuring smooth mouse hit-testing across gaps.
+            // Alpha = 1 (0.4%) keeps the strip completely transparent while catching clicks across gaps.
             let _ = GdipGraphicsClear(g, 0x0100_0000);
             let _ = GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
             let _ = GdipSetTextRenderingHint(g, TextRenderingHintAntiAliasGridFit);
 
             let is_dark = payload.snapshot.theme.is_dark;
-            let (ar, ag, ab) = parse_hex_rgb(&payload.snapshot.theme.accent_hex);
+            let accent_rgb = parse_hex_rgb(&payload.snapshot.theme.accent_hex);
+            let (ar, ag, ab) = accent_rgb;
             let text_col = if is_dark {
                 argb(244, 255, 255, 255)
             } else {
@@ -427,7 +473,9 @@ unsafe fn render_layered_strip(hwnd: HWND, payload: &StripPayload) {
                 let draw_style = StripDrawStyle {
                     height: h as f32,
                     scale: s,
+                    phase,
                     text_color: text_col,
+                    accent_rgb,
                     accent_color: accent_col,
                     accent_muted_color: accent_muted_col,
                     track_color: track_col,
@@ -494,11 +542,15 @@ unsafe fn render_layered_strip(hwnd: HWND, payload: &StripPayload) {
 }
 
 #[cfg(windows)]
-fn point_in_rect(pt: POINT, r: RECT, pad_top: i32, pad_bottom: i32) -> bool {
-    pt.x >= r.left
-        && pt.x <= r.right
-        && pt.y >= (r.top - pad_top)
-        && pt.y <= (r.bottom + pad_bottom)
+fn clone_latest_payload() -> Option<StripPayload> {
+    let guard = LATEST_PAYLOAD.lock().unwrap_or_else(|e| e.into_inner());
+    guard.as_ref().map(|p| StripPayload {
+        snapshot: p.snapshot.clone(),
+        tray_hwnd_raw: p.tray_hwnd_raw,
+        rect: p.rect,
+        scale: p.scale,
+        fullscreen: p.fullscreen,
+    })
 }
 
 #[cfg(windows)]
@@ -509,46 +561,6 @@ unsafe extern "system" fn strip_wnd_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     match msg {
-        WM_MOUSEMOVE => {
-            if !IS_HOVERING.swap(true, Ordering::AcqRel) {
-                let _ = SetTimer(Some(hwnd), HOVER_TIMER_ID, HOVER_CHECK_MS, None);
-                if let Ok(guard) = CALLBACKS.lock() {
-                    if let Some(cb) = guard.as_ref() {
-                        (cb.on_hover_enter)();
-                    }
-                }
-            }
-            LRESULT(0)
-        }
-        WM_TIMER if wparam.0 == HOVER_TIMER_ID => {
-            let mut pt = POINT::default();
-            if GetCursorPos(&mut pt).is_ok() {
-                let mut strip_rect = RECT::default();
-                let in_strip = GetWindowRect(hwnd, &mut strip_rect).is_ok()
-                    && point_in_rect(pt, strip_rect, 18, 4);
-
-                let fly_raw = FLYOUT_HWND.load(Ordering::Acquire);
-                let in_flyout = if fly_raw != 0 {
-                    let fly_hwnd = HWND(fly_raw as *mut c_void);
-                    let mut fly_rect = RECT::default();
-                    GetWindowRect(fly_hwnd, &mut fly_rect).is_ok()
-                        && point_in_rect(pt, fly_rect, 4, 24)
-                } else {
-                    false
-                };
-
-                if !in_strip && !in_flyout {
-                    IS_HOVERING.store(false, Ordering::Release);
-                    let _ = KillTimer(Some(hwnd), HOVER_TIMER_ID);
-                    if let Ok(guard) = CALLBACKS.lock() {
-                        if let Some(cb) = guard.as_ref() {
-                            (cb.on_hover_leave)();
-                        }
-                    }
-                }
-            }
-            LRESULT(0)
-        }
         WM_LBUTTONUP => {
             if let Ok(guard) = CALLBACKS.lock() {
                 if let Some(cb) = guard.as_ref() {
@@ -557,18 +569,15 @@ unsafe extern "system" fn strip_wnd_proc(
             }
             LRESULT(0)
         }
+        WM_TIMER if wparam.0 == ANIM_TIMER_ID => {
+            ANIM_PHASE.fetch_add(1, Ordering::Relaxed);
+            if let Some(payload) = clone_latest_payload() {
+                render_layered_strip(hwnd, &payload);
+            }
+            LRESULT(0)
+        }
         WM_APP_RENDER => {
-            let snapshot_opt = {
-                let guard = LATEST_PAYLOAD.lock().unwrap_or_else(|e| e.into_inner());
-                guard.as_ref().map(|p| StripPayload {
-                    snapshot: p.snapshot.clone(),
-                    tray_hwnd_raw: p.tray_hwnd_raw,
-                    rect: p.rect,
-                    scale: p.scale,
-                    fullscreen: p.fullscreen,
-                })
-            };
-            if let Some(payload) = snapshot_opt {
+            if let Some(payload) = clone_latest_payload() {
                 render_layered_strip(hwnd, &payload);
             }
             LRESULT(0)
@@ -580,7 +589,6 @@ unsafe extern "system" fn strip_wnd_proc(
 /// Spawns the dedicated Win32 layered taskbar strip child thread attached to `Shell_TrayWnd`.
 #[cfg(windows)]
 pub fn start_taskbar_strip(callbacks: StripCallbacks) {
-    FLYOUT_HWND.store(callbacks.flyout_hwnd_raw, Ordering::Release);
     {
         let mut guard = CALLBACKS.lock().unwrap_or_else(|e| e.into_inner());
         *guard = Some(callbacks);
@@ -606,7 +614,6 @@ pub fn start_taskbar_strip(callbacks: StripCallbacks) {
         };
         RegisterClassExW(&wc);
 
-        // Create as WS_POPUP first, then attach to Shell_TrayWnd via SetParent (BatteryHub pattern).
         let hwnd = CreateWindowExW(
             WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
             class_name,

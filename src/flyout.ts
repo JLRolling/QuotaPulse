@@ -21,7 +21,7 @@ function statusTag(provider: ProviderSnapshot_Serialize): HTMLElement {
         case "needsInput":
             return h("span", "status status-attention", "Needs input");
         case "working":
-            return h("span", "status status-muted", "Working");
+            return h("span", "status status-working", h("span", "working-dot"), "Working");
         default:
             return h("span", "status status-muted", "Idle");
     }
@@ -46,9 +46,10 @@ function focusProvider(provider: ProviderSnapshot_Serialize): void {
 }
 
 function providerSection(provider: ProviderSnapshot_Serialize): HTMLElement {
+    const sectionClass = provider.attention === "working" ? "provider provider-working" : "provider";
     const section = h(
         "section",
-        "provider",
+        sectionClass,
         h(
             "div",
             "provider-head",
