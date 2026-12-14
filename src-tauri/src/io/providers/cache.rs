@@ -7,6 +7,9 @@ use crate::config::settings::app_data_dir;
 use crate::domain::parser::{build_local_activity_fallback, ParsedQuota};
 use crate::models::provider::ProviderId;
 
+pub const MAX_CACHE_AGE_SECS: i64 = 7 * 24 * 3600;
+const MAX_CACHE_FUTURE_SKEW_SECS: i64 = 300;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct PersistedQuotaEntry {
     saved_at_unix_secs: i64,
@@ -33,13 +36,20 @@ fn cache_file_path(dir: &Path, provider_slug: &str) -> PathBuf {
 }
 
 /// Loads a previously persisted provider quota snapshot from `dir` when it contains real values.
-pub fn load_cached_quota_from(dir: &Path, provider_slug: &str) -> Option<ParsedQuota> {
+/// Entries older than `MAX_CACHE_AGE_SECS` or dated more than `MAX_CACHE_FUTURE_SKEW_SECS` ahead are ignored.
+pub fn load_cached_quota_from(
+    dir: &Path,
+    provider_slug: &str,
+    now_unix_secs: i64,
+) -> Option<ParsedQuota> {
     let raw = fs::read_to_string(cache_file_path(dir, provider_slug)).ok()?;
     let clean = raw.trim_start_matches('\u{feff}');
-    serde_json::from_str::<PersistedQuotaEntry>(clean)
-        .ok()
-        .map(|entry| entry.quota)
-        .filter(has_real_quota)
+    let entry = serde_json::from_str::<PersistedQuotaEntry>(clean).ok()?;
+    let age = now_unix_secs.saturating_sub(entry.saved_at_unix_secs);
+    if !(-MAX_CACHE_FUTURE_SKEW_SECS..=MAX_CACHE_AGE_SECS).contains(&age) {
+        return None;
+    }
+    Some(entry.quota).filter(has_real_quota)
 }
 
 /// Atomically persists a live quota snapshot to `dir` while skipping empty fallback entries.
@@ -84,7 +94,7 @@ pub fn resolve_quota_with_cache_in(
         return live;
     }
     if let Some(cache_dir) = dir {
-        if let Some(cached) = load_cached_quota_from(cache_dir, provider_slug) {
+        if let Some(cached) = load_cached_quota_from(cache_dir, provider_slug, now_unix_secs) {
             return mark_cached_source(cached);
         }
     }
@@ -200,6 +210,32 @@ mod tests {
     }
 
     #[test]
+    fn ignores_entries_older_than_ttl_or_from_the_future() {
+        let dir = unique_temp_dir("ttl");
+        let saved = 1_700_000_000;
+        save_cached_quota_to(&dir, "antigravity", &sample_antigravity_quota(), saved);
+
+        assert!(load_cached_quota_from(&dir, "antigravity", saved + MAX_CACHE_AGE_SECS).is_some());
+        assert!(
+            load_cached_quota_from(&dir, "antigravity", saved + MAX_CACHE_AGE_SECS + 1).is_none()
+        );
+        assert!(load_cached_quota_from(&dir, "antigravity", saved - 301).is_none());
+        assert!(load_cached_quota_from(&dir, "antigravity", saved - 300).is_some());
+
+        let expired = resolve_quota_with_cache_in(
+            Some(&dir),
+            ProviderId::Antigravity,
+            "antigravity",
+            None,
+            "antigravity-local",
+            saved + MAX_CACHE_AGE_SECS + 10,
+        );
+        assert_eq!(expired.data_source, "antigravity-local");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn tolerates_utf8_bom_and_corrupt_json_gracefully() {
         let dir = unique_temp_dir("bom");
         fs::create_dir_all(&dir).expect("temp dir");
@@ -210,7 +246,8 @@ mod tests {
         let with_bom = format!("\u{feff}{}", serde_json::to_string(&payload).unwrap());
         fs::write(cache_file_path(&dir, "antigravity"), with_bom).expect("write bom");
 
-        let loaded = load_cached_quota_from(&dir, "antigravity").expect("should strip BOM");
+        let loaded =
+            load_cached_quota_from(&dir, "antigravity", 1_700_000_100).expect("should strip BOM");
         assert_eq!(loaded.primary_percent, Some(54.0));
 
         fs::write(cache_file_path(&dir, "antigravity"), "{invalid-json").expect("corrupt write");

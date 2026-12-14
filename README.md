@@ -64,7 +64,7 @@
 
 ## Key Features
 
-* **True Clear Glass & Windows 11 Theme Sync:** Uses DWM blur-behind + rounded corners without heavy Acrylic luminosity veils, Fluent cursor spotlight hover highlights, and automatically inherits **Light/Dark** polarity (`SystemUsesLightTheme` + `UISettings`), **System Accent Color**, and **multilingual OS display language detection** (with automatic fallback to English).
+* **True Clear Glass & Windows 11 Theme Sync:** Uses DWM blur-behind + rounded corners without heavy Acrylic luminosity veils, Fluent cursor spotlight hover highlights, and automatically inherits **Light/Dark** polarity (`SystemUsesLightTheme` + `UISettings`), **System Accent Color**, and **OS display language detection** (`English` & `Polish`, with fallback to English).
 * **All 4 Taskbar Edges & Alignment Modes:** Embedded natively via `SetParent` (`Shell_TrayWnd`) with zero background box, supporting **Bottom**, **Top**, **Left**, and **Right** taskbars. Automatically detects **Centered** vs **Left-aligned** Windows 11 taskbar icons (`TaskbarAl`) and `TrayNotifyWnd` bounds, or lets you pin **Auto / Left / Near tray** in Settings.
 * **Click-to-Focus or Launch Any AI Tool:** Click any detected provider row inside the flyout to bring its running window to focus—or automatically launch it (GUI app or Windows Terminal CLI session) if it isn't open yet.
 * **Single-Instance Win32 Guard & Explorer Recovery:** Enforced via a per-session Win32 mutex; launching a second time toggles the active flyout cleanly, and the strip self-recovers after Windows Explorer restarts.
@@ -88,7 +88,7 @@
 
 ### Option 1: Interactive Windows Installer (Recommended)
 1. Download `QuotaPulse-windows-x64-setup.exe` from [GitHub Releases](https://github.com/JLRolling/QuotaPulse/releases).
-2. UI language is detected automatically from your Windows display language (not regional date/number format), with full multilingual support planned for every detected OS locale.
+2. UI language is detected automatically from your Windows display language (`English` / `Polish`, rather than regional date/number format).
 3. Choose **Current User** or **All Users**, pick your installation directory, Start Menu folder, and optional **Desktop shortcut**.
 4. Built-in auto-update notifies you inside the flyout whenever a newer release is published and updates in one click.
 
@@ -136,7 +136,7 @@ src/             # Zero-dependency TypeScript UI + Clear Glass CSS + embedded SV
 Full meters render token charts, cost breakdowns, and multi-window dashboards. QuotaPulse renders only glanceable icons, `5h` percentage, stacked `5h` + `7d` micro-bars, and live `Working` / `Needs input` signals directly inside the Windows 11 taskbar.
 
 **Does QuotaPulse support multiple languages and custom Windows install paths?**
-Yes. QuotaPulse is built as a multilingual application with automatic OS UI language detection (`GetUserDefaultUILanguage`), and additional language packs are welcome via [CONTRIBUTING.md](CONTRIBUTING.md). The NSIS installer (`installMode: "both"`) also matches your OS display language and lets you select per-user vs. system-wide install, custom target directory, Start Menu folder, and Desktop shortcut.
+Yes. QuotaPulse detects your Windows OS display language (`GetUserDefaultUILanguage`) for English and Polish (falling back to English), and additional language packs are welcome via [CONTRIBUTING.md](CONTRIBUTING.md). The NSIS installer (`installMode: "both"`) also matches your OS display language and lets you select per-user vs. system-wide install, custom target directory, Start Menu folder, and Desktop shortcut.
 
 **Is an internet connection required?**
 Local quota/activity monitoring for Antigravity, Cursor, Codex CLI, and Gemini CLI runs purely on localhost/disk. Claude Code queries Anthropic's OAuth usage endpoint (`claude-code` User-Agent) with resilient local disk caching (`%LOCALAPPDATA%\QuotaPulse\events\claude_oauth_cache.json`).
@@ -152,6 +152,7 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 
 cd ..
+npm test
 npm run build
 ```
 

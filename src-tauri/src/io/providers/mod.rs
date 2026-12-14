@@ -8,9 +8,10 @@ pub mod gemini;
 use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
-use std::time::UNIX_EPOCH;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::domain::detector::DetectionRoots;
+use crate::domain::parser::{build_local_activity_fallback, ParsedQuota};
 use crate::io::providers::cache::{load_cached_quota_from, mark_cached_source};
 use crate::models::provider::{AgentAttentionState, ProviderId, ProviderSnapshot};
 
@@ -73,21 +74,41 @@ pub fn latest_mtime_secs(dir: &Path, max_depth: usize) -> Option<i64> {
     best
 }
 
+fn provider_cache_keys(id: ProviderId) -> (&'static str, &'static str) {
+    match id {
+        ProviderId::ClaudeCode => ("claude", "local-logs"),
+        ProviderId::Antigravity => ("antigravity", "antigravity-local"),
+        ProviderId::CodexCli => ("codex", "codex-local"),
+        ProviderId::GeminiCli => ("gemini", "gemini-local"),
+        ProviderId::Cursor => ("cursor", "cursor-local"),
+    }
+}
+
+fn idle_snapshot(id: ProviderId, parsed: ParsedQuota) -> ProviderSnapshot {
+    ProviderSnapshot {
+        id,
+        name: id.display_name().to_string(),
+        attention: AgentAttentionState::Idle,
+        primary_percent: parsed.primary_percent,
+        weekly_percent: parsed.weekly_percent,
+        windows: parsed.windows,
+        data_source: parsed.data_source,
+        can_focus_window: false,
+    }
+}
+
 /// Builds instant zero-network startup snapshots strictly from disk caches (<5ms).
 pub fn collect_cached_seed(detected: &[ProviderId], cache_dir: &Path) -> Vec<ProviderSnapshot> {
-    use crate::domain::parser::build_local_activity_fallback;
+    let now_unix_secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
 
     detected
         .iter()
         .map(|&id| {
-            let (slug, fallback_source) = match id {
-                ProviderId::ClaudeCode => ("claude", "local-logs"),
-                ProviderId::Antigravity => ("antigravity", "antigravity-local"),
-                ProviderId::CodexCli => ("codex", "codex-local"),
-                ProviderId::GeminiCli => ("gemini", "gemini-local"),
-                ProviderId::Cursor => ("cursor", "cursor-local"),
-            };
-            let parsed = load_cached_quota_from(cache_dir, slug)
+            let (slug, fallback_source) = provider_cache_keys(id);
+            let parsed = load_cached_quota_from(cache_dir, slug, now_unix_secs)
                 .or_else(|| {
                     if id == ProviderId::ClaudeCode {
                         claude::load_persisted_oauth_cache()
@@ -97,22 +118,28 @@ pub fn collect_cached_seed(detected: &[ProviderId], cache_dir: &Path) -> Vec<Pro
                 })
                 .map(mark_cached_source)
                 .unwrap_or_else(|| build_local_activity_fallback(id, fallback_source));
-
-            ProviderSnapshot {
-                id,
-                name: id.display_name().to_string(),
-                attention: AgentAttentionState::Idle,
-                primary_percent: parsed.primary_percent,
-                weekly_percent: parsed.weekly_percent,
-                windows: parsed.windows,
-                data_source: parsed.data_source,
-                can_focus_window: false,
-            }
+            idle_snapshot(id, parsed)
         })
         .collect()
 }
 
 fn collect_single(
+    id: ProviderId,
+    roots: &DetectionRoots,
+    running_procs: &HashSet<String>,
+    now_unix_secs: i64,
+    force_refresh: bool,
+) -> ProviderSnapshot {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        collect_adapter(id, roots, running_procs, now_unix_secs, force_refresh)
+    }))
+    .unwrap_or_else(|_| {
+        let (_, fallback_source) = provider_cache_keys(id);
+        idle_snapshot(id, build_local_activity_fallback(id, fallback_source))
+    })
+}
+
+fn collect_adapter(
     id: ProviderId,
     roots: &DetectionRoots,
     running_procs: &HashSet<String>,

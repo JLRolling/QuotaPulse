@@ -55,7 +55,14 @@ pub fn is_newer_version(current: &str, candidate: &str) -> bool {
 
 /// Validates that release/download URLs belong strictly to the canonical GitHub repository.
 pub fn is_trusted_release_url(url: &str) -> bool {
-    url.starts_with(ALLOWED_RELEASE_URL_PREFIX)
+    if !url.starts_with(ALLOWED_RELEASE_URL_PREFIX) {
+        return false;
+    }
+    let path = url.split(['?', '#']).next().unwrap_or(url);
+    !path.split(['/', '\\']).any(|seg| {
+        let lower = seg.to_ascii_lowercase();
+        seg == ".." || lower == "%2e%2e" || lower == ".%2e" || lower == "%2e."
+    })
 }
 
 /// Compares a Windows registry install path (which NSIS wraps in double quotes) with an exe directory.
@@ -96,6 +103,28 @@ pub fn compute_sha256_hex(bytes: &[u8]) -> String {
 /// Verifies downloaded bytes match the expected SHA-256 lowercase hex digest.
 pub fn verify_sha256_hex(bytes: &[u8], expected_hex: &str) -> bool {
     compute_sha256_hex(bytes) == expected_hex.to_ascii_lowercase()
+}
+
+/// Streams `reader` to EOF and verifies its SHA-256 against the expected lowercase hex digest.
+pub fn verify_sha256_reader<R: std::io::Read>(
+    reader: &mut R,
+    expected_hex: &str,
+) -> std::io::Result<bool> {
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = reader.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    let mut out = String::with_capacity(64);
+    for byte in hasher.finalize() {
+        use std::fmt::Write;
+        let _ = write!(out, "{byte:02x}");
+    }
+    Ok(out == expected_hex.to_ascii_lowercase())
 }
 
 /// Parses GitHub `/releases/latest` JSON and returns `UpdateInfo` when a newer verified asset exists.
@@ -224,6 +253,28 @@ mod tests {
         let expected = compute_sha256_hex(b"QuotaPulse-binary");
         assert!(verify_sha256_hex(b"QuotaPulse-binary", &expected));
         assert!(!verify_sha256_hex(b"QuotaPulse-tampered", &expected));
+    }
+
+    #[test]
+    fn rejects_path_traversal_in_release_urls() {
+        assert!(is_trusted_release_url(
+            "https://github.com/JLRolling/QuotaPulse/releases/download/v0.3.0/a.exe"
+        ));
+        assert!(!is_trusted_release_url(
+            "https://github.com/JLRolling/QuotaPulse/../Evil/releases/download/v1/a.exe"
+        ));
+        assert!(!is_trusted_release_url(
+            "https://github.com/JLRolling/QuotaPulse/%2e%2e/Evil/a.exe"
+        ));
+    }
+
+    #[test]
+    fn verifies_sha256_from_reader() {
+        let expected = compute_sha256_hex(b"QuotaPulse-binary");
+        let mut ok: &[u8] = b"QuotaPulse-binary";
+        assert!(verify_sha256_reader(&mut ok, &expected).unwrap());
+        let mut bad: &[u8] = b"tampered";
+        assert!(!verify_sha256_reader(&mut bad, &expected).unwrap());
     }
 
     #[test]

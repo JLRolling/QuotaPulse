@@ -13,7 +13,6 @@ export default defineConfig({
     sourcemap: !!process.env.TAURI_ENV_DEBUG,
     rollupOptions: {
       input: {
-        pill: resolve(__dirname, 'pill.html'),
         flyout: resolve(__dirname, 'flyout.html'),
       },
     },

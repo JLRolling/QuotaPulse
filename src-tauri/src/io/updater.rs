@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use crate::config::settings::app_data_dir;
 use crate::domain::updater::{
     is_trusted_release_url, parse_github_release, paths_match_windows_dir, verify_sha256_hex,
-    InstallKind,
+    verify_sha256_reader, InstallKind,
 };
 use crate::io::win_single_instance::release_singleton_mutex;
 use crate::models::app_state::UpdateInfo;
@@ -322,6 +322,28 @@ fn download_and_verify_bytes(info: &UpdateInfo) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
+/// Opens `path` read-only with `FILE_SHARE_READ` only (no concurrent write/delete/rename), verifies
+/// SHA-256 through that same handle and returns it so the verified file cannot be swapped before launch.
+#[cfg(windows)]
+fn open_read_locked_and_verify(path: &Path, expected_sha: &str) -> Option<fs::File> {
+    use std::io::Seek;
+    use std::os::windows::fs::OpenOptionsExt;
+
+    const FILE_SHARE_READ: u32 = 1;
+
+    let mut file = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(FILE_SHARE_READ)
+        .open(path)
+        .ok()?;
+    let ok = verify_sha256_reader(&mut file, expected_sha).ok()?;
+    if !ok {
+        return None;
+    }
+    file.rewind().ok()?;
+    Some(file)
+}
+
 /// Downloads, SHA-256 verifies, and stages the update without prompting UAC or mutating the active binary.
 #[cfg(windows)]
 pub fn stage_verified_update(info: &UpdateInfo) -> Result<StagedUpdate, String> {
@@ -341,33 +363,46 @@ pub fn stage_verified_update(info: &UpdateInfo) -> Result<StagedUpdate, String> 
         let setup_path = dir.join(format!("QuotaPulse-{}-setup.exe", info.version));
 
         if setup_path.is_file() {
-            if let Ok(existing) = fs::read(&setup_path) {
-                if verify_sha256_hex(&existing, expected_sha) {
-                    return Ok(StagedUpdate {
-                        is_installer: true,
-                        staged_path: setup_path,
-                        _lock_handle: None,
-                    });
-                }
+            if let Some(locked) = open_read_locked_and_verify(&setup_path, expected_sha) {
+                return Ok(StagedUpdate {
+                    is_installer: true,
+                    staged_path: setup_path,
+                    _lock_handle: Some(locked),
+                });
             }
             let _ = fs::remove_file(&setup_path);
         }
 
         let bytes = download_and_verify_bytes(info)?;
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .share_mode(FILE_SHARE_READ)
-            .open(&setup_path)
-            .map_err(|e| format!("failed creating staged setup file: {e}"))?;
-        file.write_all(&bytes)
-            .map_err(|e| format!("failed writing setup file: {e}"))?;
-        let _ = file.flush();
+        let tmp_path = dir.join(format!("QuotaPulse-{}-setup.exe.tmp", info.version));
+        let _ = fs::remove_file(&tmp_path);
+        {
+            let mut tmp_file = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&tmp_path)
+                .map_err(|e| format!("failed creating staged setup file: {e}"))?;
+            tmp_file
+                .write_all(&bytes)
+                .map_err(|e| format!("failed writing setup file: {e}"))?;
+            tmp_file
+                .flush()
+                .map_err(|e| format!("failed flushing setup file: {e}"))?;
+        }
+        fs::rename(&tmp_path, &setup_path).map_err(|e| {
+            let _ = fs::remove_file(&tmp_path);
+            format!("failed committing staged setup file: {e}")
+        })?;
+
+        let locked = open_read_locked_and_verify(&setup_path, expected_sha).ok_or_else(|| {
+            let _ = fs::remove_file(&setup_path);
+            "staged setup failed post-write SHA-256 verification".to_string()
+        })?;
 
         return Ok(StagedUpdate {
             is_installer: true,
             staged_path: setup_path,
-            _lock_handle: Some(file),
+            _lock_handle: Some(locked),
         });
     }
 

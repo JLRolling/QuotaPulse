@@ -19,7 +19,8 @@ use crate::models::provider::{ProviderId, ProviderSnapshot};
 
 pub struct ClaudeAdapter;
 
-const QUOTAPULSE_HOOK_MARKER: &str = "QuotaPulse\\hooks";
+const QUOTAPULSE_HOOK_MARKER: &str = "quotapulse/hooks";
+const LEGACY_WORK_EVENTS: [&str; 2] = ["PreToolUse", "PostToolUse"];
 const OAUTH_USAGE_URL: &str = "https://api.anthropic.com/api/oauth/usage";
 const OAUTH_CACHE_TTL: Duration = Duration::from_secs(90);
 const OAUTH_ERROR_BACKOFF: Duration = Duration::from_secs(120);
@@ -362,7 +363,15 @@ fn ps_single_quote_escape(path: &Path) -> String {
 }
 
 fn entry_has_quotapulse_marker(val: &serde_json::Value) -> bool {
-    val.to_string().contains(QUOTAPULSE_HOOK_MARKER)
+    match val {
+        serde_json::Value::String(s) => s
+            .to_lowercase()
+            .replace('\\', "/")
+            .contains(QUOTAPULSE_HOOK_MARKER),
+        serde_json::Value::Array(items) => items.iter().any(entry_has_quotapulse_marker),
+        serde_json::Value::Object(map) => map.values().any(entry_has_quotapulse_marker),
+        _ => false,
+    }
 }
 
 fn upsert_hook_entry(
@@ -394,6 +403,69 @@ fn remove_hook_entry(hooks_obj: &mut serde_json::Map<String, serde_json::Value>,
             hooks_obj.remove(event_name);
         }
     }
+}
+
+fn apply_quotapulse_hooks(
+    obj: &mut serde_json::Map<String, serde_json::Value>,
+    enabled: bool,
+    status_script: &Path,
+    attention_script: &Path,
+) -> Result<(), String> {
+    if enabled {
+        let should_write_statusline = match obj.get("statusLine") {
+            None => true,
+            Some(existing) => entry_has_quotapulse_marker(existing),
+        };
+        if should_write_statusline {
+            obj.insert(
+                "statusLine".to_string(),
+                serde_json::json!({
+                    "type": "command",
+                    "command": format!("powershell -NoProfile -ExecutionPolicy Bypass -File \"{}\"", status_script.display())
+                }),
+            );
+        }
+
+        let hooks = obj
+            .entry("hooks")
+            .or_insert_with(|| serde_json::json!({}))
+            .as_object_mut()
+            .ok_or_else(|| "settings.json hooks field is not an object".to_string())?;
+
+        for (event, kind) in [
+            ("Notification", "needs_input"),
+            ("Stop", "stop"),
+            ("UserPromptSubmit", "working"),
+        ] {
+            upsert_hook_entry(
+                hooks,
+                event,
+                format!(
+                    "powershell -NoProfile -ExecutionPolicy Bypass -File \"{}\" -Kind {kind}",
+                    attention_script.display()
+                ),
+            );
+        }
+        for legacy in LEGACY_WORK_EVENTS {
+            remove_hook_entry(hooks, legacy);
+        }
+    } else {
+        if obj
+            .get("statusLine")
+            .is_some_and(entry_has_quotapulse_marker)
+        {
+            obj.remove("statusLine");
+        }
+        if let Some(hooks) = obj.get_mut("hooks").and_then(|v| v.as_object_mut()) {
+            for event_name in ["Notification", "Stop", "UserPromptSubmit"]
+                .into_iter()
+                .chain(LEGACY_WORK_EVENTS)
+            {
+                remove_hook_entry(hooks, event_name);
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Safely merges or removes QuotaPulse hooks in `~/.claude/settings.json` with one-time `.bak` preservation.
@@ -448,7 +520,10 @@ pub fn configure_claude_hooks(enabled: bool) -> Result<(), String> {
             "$raw = [Console]::In.ReadToEnd()\n\
 if ($raw) {{\n\
   $enc = New-Object System.Text.UTF8Encoding $false\n\
-  [System.IO.File]::WriteAllText('{}', $raw, $enc)\n\
+  $target = '{}'\n\
+  $tmp = $target + '.' + $PID + '.tmp'\n\
+  [System.IO.File]::WriteAllText($tmp, $raw, $enc)\n\
+  Move-Item -LiteralPath $tmp -Destination $target -Force\n\
 }}\n",
             ps_single_quote_escape(&status_target)
         );
@@ -476,7 +551,9 @@ if ($Kind -eq 'needs_input') {{\n\
 }}\n\
 $json = $cur | ConvertTo-Json\n\
 $enc = New-Object System.Text.UTF8Encoding $false\n\
-[System.IO.File]::WriteAllText($path, $json, $enc)\n",
+$tmp = $path + '.' + $PID + '.tmp'\n\
+[System.IO.File]::WriteAllText($tmp, $json, $enc)\n\
+Move-Item -LiteralPath $tmp -Destination $path -Force\n",
             ps_single_quote_escape(&attention_target)
         );
 
@@ -485,70 +562,14 @@ $enc = New-Object System.Text.UTF8Encoding $false\n\
         fs::write(&attention_script, ps_attention)
             .map_err(|e| format!("failed to write attention hook script: {e}"))?;
 
-        let should_write_statusline = match obj.get("statusLine") {
-            None => true,
-            Some(existing) => entry_has_quotapulse_marker(existing),
-        };
-        if should_write_statusline {
-            obj.insert(
-                "statusLine".to_string(),
-                serde_json::json!({
-                    "type": "command",
-                    "command": format!("powershell -NoProfile -ExecutionPolicy Bypass -File \"{}\"", status_script.display())
-                }),
-            );
-        }
-
-        let hooks = obj
-            .entry("hooks")
-            .or_insert_with(|| serde_json::json!({}))
-            .as_object_mut()
-            .ok_or_else(|| "settings.json hooks field is not an object".to_string())?;
-
-        upsert_hook_entry(
-            hooks,
-            "Notification",
-            format!(
-                "powershell -NoProfile -ExecutionPolicy Bypass -File \"{}\" -Kind needs_input",
-                attention_script.display()
-            ),
-        );
-        upsert_hook_entry(
-            hooks,
-            "Stop",
-            format!(
-                "powershell -NoProfile -ExecutionPolicy Bypass -File \"{}\" -Kind stop",
-                attention_script.display()
-            ),
-        );
-        for work_event in ["UserPromptSubmit", "PreToolUse", "PostToolUse"] {
-            upsert_hook_entry(
-                hooks,
-                work_event,
-                format!(
-                    "powershell -NoProfile -ExecutionPolicy Bypass -File \"{}\" -Kind working",
-                    attention_script.display()
-                ),
-            );
-        }
+        apply_quotapulse_hooks(obj, true, &status_script, &attention_script)?;
     } else {
-        if obj
-            .get("statusLine")
-            .is_some_and(entry_has_quotapulse_marker)
-        {
-            obj.remove("statusLine");
-        }
-        if let Some(hooks) = obj.get_mut("hooks").and_then(|v| v.as_object_mut()) {
-            for event_name in [
-                "Notification",
-                "Stop",
-                "UserPromptSubmit",
-                "PreToolUse",
-                "PostToolUse",
-            ] {
-                remove_hook_entry(hooks, event_name);
-            }
-        }
+        apply_quotapulse_hooks(
+            obj,
+            false,
+            &hooks_dir.join("statusline_capture.ps1"),
+            &hooks_dir.join("attention_capture.ps1"),
+        )?;
     }
 
     let formatted = serde_json::to_string_pretty(&root)
@@ -558,4 +579,87 @@ $enc = New-Object System.Text.UTF8Encoding $false\n\
         .map_err(|e| format!("failed to write temp settings.json: {e}"))?;
     fs::rename(&tmp_path, &settings_path)
         .map_err(|e| format!("failed to commit settings.json: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn win_cmd(kind: &str) -> String {
+        format!("powershell -NoProfile -File \"C:\\Users\\x\\AppData\\Local\\QuotaPulse\\hooks\\attention_capture.ps1\" -Kind {kind}")
+    }
+
+    fn run(settings: serde_json::Value, enabled: bool) -> serde_json::Value {
+        let mut root = settings;
+        let obj = root.as_object_mut().unwrap();
+        apply_quotapulse_hooks(
+            obj,
+            enabled,
+            Path::new("C:\\q\\QuotaPulse\\hooks\\statusline_capture.ps1"),
+            Path::new("C:\\q\\QuotaPulse\\hooks\\attention_capture.ps1"),
+        )
+        .unwrap();
+        root
+    }
+
+    #[test]
+    fn marker_matches_windows_backslashes_after_serialization() {
+        let entry = json!({"hooks": [{"type": "command", "command": win_cmd("stop")}]});
+        let roundtrip: serde_json::Value =
+            serde_json::from_str(&serde_json::to_string(&entry).unwrap()).unwrap();
+        assert!(entry_has_quotapulse_marker(&roundtrip));
+    }
+
+    #[test]
+    fn marker_matches_forward_slashes_and_ignores_case() {
+        let entry =
+            json!({"command": "pwsh -File c:/users/x/appdata/local/QUOTAPULSE/Hooks/a.ps1"});
+        assert!(entry_has_quotapulse_marker(&entry));
+        assert!(!entry_has_quotapulse_marker(
+            &json!({"command": "other-tool"})
+        ));
+    }
+
+    #[test]
+    fn enabling_deduplicates_existing_entries_and_keeps_foreign_ones() {
+        let settings = json!({"hooks": {"Stop": [
+            {"hooks": [{"type": "command", "command": win_cmd("stop")}]},
+            {"hooks": [{"type": "command", "command": win_cmd("stop")}]},
+            {"hooks": [{"type": "command", "command": "echo foreign"}]}
+        ]}});
+        let out = run(settings, true);
+        let stop = out["hooks"]["Stop"].as_array().unwrap();
+        let ours = stop
+            .iter()
+            .filter(|e| entry_has_quotapulse_marker(e))
+            .count();
+        assert_eq!(ours, 1);
+        assert_eq!(stop.len(), 2);
+    }
+
+    #[test]
+    fn enabling_removes_legacy_tool_hooks_and_registers_only_three_events() {
+        let settings = json!({"hooks": {
+            "PreToolUse": [{"hooks": [{"type": "command", "command": win_cmd("working")}]}],
+            "PostToolUse": [{"hooks": [{"type": "command", "command": win_cmd("working")}]}]
+        }});
+        let out = run(settings, true);
+        let hooks = out["hooks"].as_object().unwrap();
+        assert!(!hooks.contains_key("PreToolUse"));
+        assert!(!hooks.contains_key("PostToolUse"));
+        for k in ["Notification", "Stop", "UserPromptSubmit"] {
+            assert!(hooks.contains_key(k), "{k}");
+        }
+    }
+
+    #[test]
+    fn disabling_cleans_everything_including_statusline() {
+        let mut legacy = run(json!({}), true);
+        legacy["hooks"]["PreToolUse"] =
+            json!([{"hooks": [{"type": "command", "command": win_cmd("working")}]}]);
+        let out = run(legacy, false);
+        assert!(out.get("statusLine").is_none());
+        assert!(out["hooks"].as_object().unwrap().is_empty());
+    }
 }

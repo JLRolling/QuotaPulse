@@ -25,6 +25,7 @@ pub struct AntigravityAdapter;
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const QUOTA_CACHE_TTL: Duration = Duration::from_secs(10);
 const AGY_TIMEOUT: Duration = Duration::from_secs(3);
+const AGY_MAX_STDOUT_BYTES: u64 = 512 * 1024;
 const RPC_TIMEOUT: Duration = Duration::from_millis(450);
 const TRANSCRIPT_TAIL_BYTES: u64 = 65_536;
 
@@ -113,27 +114,37 @@ fn run_agy_with_timeout(agy_bin: &Path) -> Option<String> {
     cmd.creation_flags(CREATE_NO_WINDOW);
 
     let mut child = cmd.spawn().ok()?;
+    let mut stdout = child.stdout.take()?;
+    let reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = (&mut stdout)
+            .take(AGY_MAX_STDOUT_BYTES)
+            .read_to_end(&mut buf);
+        buf
+    });
+
     let deadline = Instant::now() + AGY_TIMEOUT;
-    loop {
+    let success = loop {
         match child.try_wait() {
-            Ok(Some(status)) => {
-                if !status.success() {
-                    return None;
-                }
-                let output = child.wait_with_output().ok()?;
-                return Some(String::from_utf8_lossy(&output.stdout).into_owned());
-            }
+            Ok(Some(status)) => break status.success(),
             Ok(None) => {
                 if Instant::now() >= deadline {
                     let _ = child.kill();
                     let _ = child.wait();
-                    return None;
+                    break false;
                 }
                 std::thread::sleep(Duration::from_millis(50));
             }
-            Err(_) => return None,
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break false;
+            }
         }
-    }
+    };
+
+    let bytes = reader.join().ok()?;
+    success.then(|| String::from_utf8_lossy(&bytes).into_owned())
 }
 
 fn query_antigravity_usage_cached(

@@ -387,9 +387,23 @@ unsafe fn read_taskbar_is_dark(fallback: bool) -> bool {
     }
 }
 
+/// Static frames identical to the last drawn one can be skipped; animation ticks never are.
+fn should_skip_render<T: PartialEq>(
+    last: Option<&T>,
+    next: &T,
+    anim_tick: bool,
+    any_working: bool,
+) -> bool {
+    !anim_tick && !any_working && last == Some(next)
+}
+
 #[cfg(windows)]
 unsafe fn render_layered_strip(hwnd: HWND, payload: &StripPayload, anim_tick: bool) {
     if payload.fullscreen {
+        *LAST_RENDER_STATE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        if ANIM_ACTIVE.swap(false, Ordering::AcqRel) {
+            let _ = KillTimer(Some(hwnd), ANIM_TIMER_ID);
+        }
         let _ = ShowWindow(hwnd, SW_HIDE);
         return;
     }
@@ -417,7 +431,7 @@ unsafe fn render_layered_strip(hwnd: HWND, payload: &StripPayload, anim_tick: bo
             payload.fullscreen,
             taskbar_is_dark,
         );
-        if last_guard.as_ref() == Some(&next_key) {
+        if should_skip_render(last_guard.as_ref(), &next_key, anim_tick, any_working) {
             return;
         }
         *last_guard = Some(next_key);
@@ -835,4 +849,31 @@ pub fn update_taskbar_strip(
     _snapshot: &AppSnapshot,
     _flyout_window: Option<&tauri::WebviewWindow>,
 ) {
+}
+
+#[cfg(test)]
+mod render_skip_tests {
+    use super::should_skip_render;
+
+    #[test]
+    fn fullscreen_clear_forces_redraw_of_identical_frame() {
+        let frame = (1u8, true);
+        let mut last: Option<(u8, bool)> = None;
+
+        assert!(!should_skip_render(last.as_ref(), &frame, false, false));
+        last = Some(frame);
+        assert!(should_skip_render(last.as_ref(), &frame, false, false));
+
+        last = None;
+        assert!(!should_skip_render(last.as_ref(), &frame, false, false));
+        last = Some(frame);
+        assert!(should_skip_render(last.as_ref(), &frame, false, false));
+    }
+
+    #[test]
+    fn animation_ticks_and_working_state_never_skip() {
+        let frame = (1u8, true);
+        assert!(!should_skip_render(Some(&frame), &frame, true, false));
+        assert!(!should_skip_render(Some(&frame), &frame, false, true));
+    }
 }

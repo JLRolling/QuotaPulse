@@ -2,9 +2,9 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, dev]
   pull_request:
-    branches: [main]
+    branches: [main, dev]
 
 jobs:
   verify:
@@ -38,5 +38,10 @@ jobs:
         working-directory: src-tauri
         run: cargo test
 
-      - name: Typecheck and build frontend
-        run: npm run build
+      - name: Verify TypeScript bindings are in sync
+        run: git diff --exit-code src/bindings.ts
+
+      - name: Run frontend unit tests & build
+        run: |
+          npm test
+          npm run build

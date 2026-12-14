@@ -50,6 +50,12 @@ pub fn build_specta_registry() -> Builder<tauri::Wry> {
 
 /// Runs the Tauri v2 application lifecycle and exports `src/bindings.ts` in debug builds.
 pub fn run() {
+    if std::env::args().any(|a| a == "--uninstall-cleanup") {
+        let _ = io::providers::claude::configure_claude_hooks(false);
+        let _ = io::autostart::set_windows_autostart(false);
+        return;
+    }
+
     if !io::win_single_instance::acquire_or_activate_existing() {
         return;
     }
@@ -270,8 +276,8 @@ pub fn run() {
                                             && !flyout_open
                                             && io::updater::should_auto_apply_version(&version_tag)
                                         {
-                                            io::updater::record_auto_update_attempt(&version_tag);
                                             io::updater::apply_staged_update(staged)?;
+                                            io::updater::record_auto_update_attempt(&version_tag);
                                             return Ok::<bool, String>(true);
                                         }
                                         Ok::<bool, String>(false)

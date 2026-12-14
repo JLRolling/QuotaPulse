@@ -158,6 +158,9 @@ export function resolveLocale(backendLocale?: string | null): UiLocale {
     if (normalizedBackend === "en" || normalizedBackend.startsWith("en-")) {
         return "en";
     }
+    if (normalizedBackend.length > 0) {
+        return "en";
+    }
     const navLang = (
         (typeof navigator !== "undefined" &&
             (navigator.languages?.[0] ?? navigator.language)) ||

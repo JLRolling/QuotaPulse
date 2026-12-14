@@ -25,6 +25,15 @@ Function un.QuotaPulse_SetOsDisplayLanguage
   ${EndIf}
 FunctionEnd
 
+!macro NSIS_HOOK_PREUNINSTALL
+  IfFileExists "$INSTDIR\${MAINBINARYNAME}.exe" 0 +2
+    ExecWait '"$INSTDIR\${MAINBINARYNAME}.exe" --uninstall-cleanup'
+!macroend
+
+!macro NSIS_HOOK_POSTUNINSTALL
+  RMDir /r "$LOCALAPPDATA\QuotaPulse"
+!macroend
+
 !macro NSIS_HOOK_POSTINSTALL
   Call QuotaPulse_SetOsDisplayLanguage
   WriteRegStr "${MUI_LANGDLL_REGISTRY_ROOT}" "${MUI_LANGDLL_REGISTRY_KEY}" "${MUI_LANGDLL_REGISTRY_VALUENAME}" "$LANGUAGE"
