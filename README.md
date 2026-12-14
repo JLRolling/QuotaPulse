@@ -8,7 +8,7 @@
 </h1>
 
 <p align="center">
-  <strong>Minimalist, static Clear Glass Windows 11 taskbar monitor for AI quotas and agent attention.</strong>
+  <strong>Minimalist Clear Glass Windows 11 taskbar monitor for AI quotas and agent attention.</strong>
 </p>
 
 <p align="center">
@@ -36,9 +36,9 @@ Existing AI usage meters often clutter your screen with token charts, burn-rate 
 | ![QuotaPulse Main Preview](docs/images/preview-main.jpg) | ![QuotaPulse Attention Preview](docs/images/preview-compact.jpg) |
 
 ### Design Principles
-* **Native Taskbar Integration:** Embedded directly as a `WS_CHILD` of `Shell_TrayWnd` (`SetParent`), so it stays anchored with the taskbar, never drops behind it, and automatically hides during fullscreen games or video playback.
-* **True Clear Glass & Theme Sync:** Uses Windows 11 Acrylic (`DWMWA_SYSTEMBACKDROP_TYPE`) and automatically inherits your Windows **Light/Dark** mode and **System Accent Color** via WinRT `UISettings`.
-* **Strictly Static:** Zero CSS animations, zero pulsing glows, zero Windows Toast spam.
+* **Native Taskbar Integration:** Embedded directly as a transparent `WS_CHILD` (`GdiPlus` + `UpdateLayeredWindow`) inside `Shell_TrayWnd`, so it renders with zero background box, stays anchored to the bottom-left taskbar, and hides during fullscreen apps.
+* **True Clear Glass & Theme Sync:** Uses Windows 11 DWM blur-behind + rounded corners, Fluent cursor-tracking hover highlights, smooth flyout transitions, and automatically inherits Windows **Light/Dark** mode, **Accent Color**, and **OS UI language** (`pl`/`en`).
+* **Intentional Empty & Active States:** Subtle breathing activity pulse while agents work, clear attention badge when waiting for input, and a built-in rescan view when no active AI tools are detected.
 
 ---
 

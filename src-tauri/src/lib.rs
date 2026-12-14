@@ -58,11 +58,13 @@ pub fn run() {
         .map(|d| load_settings_from(&d.join("settings.json")))
         .unwrap_or_default();
 
+    let initial_locale = io::win_locale::detect_windows_ui_locale();
     let shared_state = SharedState::default();
     {
         let mut guard = shared_state.inner.blocking_write();
         guard.settings = initial_settings;
         guard.theme = io::win_theme::read_windows_theme_tokens();
+        guard.locale = initial_locale.clone();
     }
 
     tauri::Builder::default()
@@ -72,9 +74,13 @@ pub fn run() {
             let _ = builder.mount_events(app);
 
             // Minimal system tray menu so the borderless taskbar widget can always exit cleanly.
-            let toggle_item =
-                MenuItem::with_id(app, "toggle", "Show / Hide QuotaPulse", true, None::<&str>)?;
-            let quit_item = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
+            let (toggle_label, quit_label) = if initial_locale == "pl" {
+                ("Pokaż / Ukryj QuotaPulse", "Zakończ")
+            } else {
+                ("Show / Hide QuotaPulse", "Quit")
+            };
+            let toggle_item = MenuItem::with_id(app, "toggle", toggle_label, true, None::<&str>)?;
+            let quit_item = MenuItem::with_id(app, "quit", quit_label, true, None::<&str>)?;
             let tray_menu = Menu::with_items(app, &[&toggle_item, &quit_item])?;
             let tray_state = shared_state.clone();
             let _tray = TrayIconBuilder::new()

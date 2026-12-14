@@ -19,6 +19,7 @@ pub struct AppSnapshot {
     pub updated_unix_ms: f64,
     pub settings: AppSettings,
     pub theme: ThemeTokens,
+    pub locale: String,
 }
 
 /// Thread-safe shared backend state managed by Tauri.

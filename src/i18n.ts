@@ -1,0 +1,118 @@
+import type { AgentAttentionState } from "./bindings";
+
+export type UiLocale = "pl" | "en";
+
+export interface UiDictionary {
+    detected: (count: number) => string;
+    settingsAria: string;
+    status: Record<AgentAttentionState, string>;
+    autostartLabel: string;
+    claudeHooksLabel: string;
+    waitingForData: string;
+    justNow: string;
+    updatedSeconds: (seconds: number) => string;
+    updatedMinutes: (minutes: number) => string;
+    emptyTitle: string;
+    emptyDescription: string;
+    emptyScanAgain: string;
+    emptyScanning: string;
+    localFallback: string;
+    windowLabel: (raw: string) => string;
+    resetLabel: (raw: string) => string;
+}
+
+const WEEKDAY_PL: Record<string, string> = {
+    Mon: "Pon",
+    Tue: "Wt",
+    Wed: "Śr",
+    Thu: "Czw",
+    Fri: "Pt",
+    Sat: "Sob",
+    Sun: "Nd",
+};
+
+const EN_DICT: UiDictionary = {
+    detected: (count) => `${count} detected`,
+    settingsAria: "Toggle QuotaPulse settings",
+    status: {
+        idle: "Idle",
+        working: "Working",
+        needsInput: "Needs input",
+    },
+    autostartLabel: "Start with Windows",
+    claudeHooksLabel: "Claude Code status & input hooks",
+    waitingForData: "Waiting for data",
+    justNow: "Just now",
+    updatedSeconds: (s) => `Updated ${s}s ago`,
+    updatedMinutes: (m) => `Updated ${m}m ago`,
+    emptyTitle: "No active AI tools found",
+    emptyDescription:
+        "Launch or sign in to Claude Code, Antigravity, Gemini CLI, Codex CLI, or Cursor to monitor quotas.",
+    emptyScanAgain: "Scan again",
+    emptyScanning: "Scanning...",
+    localFallback: "Local",
+    windowLabel: (raw) => raw,
+    resetLabel: (raw) => raw,
+};
+
+const PL_DICT: UiDictionary = {
+    detected: (count) => `Wykryto: ${count}`,
+    settingsAria: "Otwórz lub zamknij ustawienia QuotaPulse",
+    status: {
+        idle: "Bezczynny",
+        working: "Pracuje",
+        needsInput: "Wymaga uwagi",
+    },
+    autostartLabel: "Uruchamiaj z systemem Windows",
+    claudeHooksLabel: "Hooki statusu i uwag Claude Code",
+    waitingForData: "Oczekiwanie na dane",
+    justNow: "Przed chwilą",
+    updatedSeconds: (s) => `Zaktualizowano ${s} s temu`,
+    updatedMinutes: (m) => `Zaktualizowano ${m} min temu`,
+    emptyTitle: "Brak wykrytych narzędzi AI",
+    emptyDescription:
+        "Uruchom lub zaloguj się do Claude Code, Antigravity, Gemini CLI, Codex CLI albo Cursor, aby monitorować limity.",
+    emptyScanAgain: "Skanuj ponownie",
+    emptyScanning: "Skanowanie...",
+    localFallback: "Lokalny",
+    windowLabel: (raw) =>
+        raw
+            .replace(/\b7d Weekly\b/g, "7d Tygodniowy")
+            .replace(/\bWeekly\b/g, "Tygodniowy")
+            .replace(/\bMonthly\b/g, "Miesięczny"),
+    resetLabel: (raw) => {
+        if (raw === "Local") return "Lokalny";
+        if (raw === "Ready") return "Gotowy";
+        return raw.replace(
+            /^(Mon|Tue|Wed|Thu|Fri|Sat|Sun)\b/,
+            (day) => WEEKDAY_PL[day] ?? day,
+        );
+    },
+};
+
+export function resolveLocale(backendLocale?: string | null): UiLocale {
+    const normalizedBackend = (backendLocale ?? "").trim().toLowerCase();
+    if (normalizedBackend === "pl" || normalizedBackend.startsWith("pl-")) {
+        return "pl";
+    }
+    if (normalizedBackend === "en" || normalizedBackend.startsWith("en-")) {
+        return "en";
+    }
+    const navLang = (
+        (typeof navigator !== "undefined" &&
+            (navigator.languages?.[0] ?? navigator.language)) ||
+        "en"
+    ).toLowerCase();
+    return navLang.startsWith("pl") ? "pl" : "en";
+}
+
+export function getDictionary(backendLocale?: string | null): {
+    locale: UiLocale;
+    t: UiDictionary;
+} {
+    const locale = resolveLocale(backendLocale);
+    return {
+        locale,
+        t: locale === "pl" ? PL_DICT : EN_DICT,
+    };
+}

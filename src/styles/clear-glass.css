@@ -142,11 +142,60 @@ body {
 }
 
 .window-flyout {
+    position: relative;
     width: 100%;
     height: 100%;
+    overflow: hidden;
     background: var(--qp-surface);
-    border: 1px solid var(--qp-border);
-    border-radius: 12px;
+    border: 0;
+    border-radius: 0;
+}
+
+.window-flyout::before {
+    content: "";
+    position: fixed;
+    inset: 0;
+    pointer-events: none;
+    background: radial-gradient(
+        240px circle at var(--qp-pointer-x, -300px) var(--qp-pointer-y, -300px),
+        color-mix(in srgb, var(--qp-accent) 11%, transparent),
+        transparent 72%
+    );
+    opacity: var(--qp-pointer-active, 0);
+    transition: opacity 220ms ease;
+    z-index: 0;
+}
+
+#flyout-root {
+    position: relative;
+    z-index: 1;
+    animation: qp-flyout-enter 200ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+#flyout-root.is-reentering {
+    animation: qp-flyout-enter-alt 200ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@keyframes qp-flyout-enter {
+    from {
+        opacity: 0;
+        transform: translateY(7px) scale(0.985);
+    }
+    to {
+        opacity: 1;
+        transform: translateY(0) scale(1);
+    }
+}
+
+@keyframes qp-flyout-enter-alt {
+    from {
+        opacity: 0;
+        transform: translateY(7px) scale(0.985);
+    }
+    to {
+        opacity: 1;
+        transform: translateY(0) scale(1);
+    }
 }
 
 .window-flyout #flyout-root {
@@ -224,9 +273,174 @@ body {
 }
 
 .provider {
+    position: relative;
     padding: 10px 16px 11px;
     border-bottom: 1px solid var(--qp-border);
     cursor: pointer;
+    transition: background-color 180ms cubic-bezier(0.22, 1, 0.36, 1),
+        box-shadow 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.provider::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: 8px;
+    bottom: 8px;
+    width: 2.5px;
+    border-radius: 0 2px 2px 0;
+    background: var(--qp-accent);
+    opacity: 0;
+    transform: scaleY(0.35);
+    transition: opacity 180ms ease, transform 200ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.provider:hover,
+.provider:focus-visible {
+    background: color-mix(in srgb, var(--qp-accent) 9%, rgba(255, 255, 255, 0.04));
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+    outline: none;
+}
+
+.provider:hover::before,
+.provider:focus-visible::before {
+    opacity: 1;
+    transform: scaleY(1);
+}
+
+.provider:active {
+    background: color-mix(in srgb, var(--qp-accent) 14%, rgba(255, 255, 255, 0.03));
+}
+
+.gear-button {
+    border-radius: 6px;
+    transition: background-color 160ms ease, color 160ms ease,
+        transform 260ms cubic-bezier(0.16, 1, 0.3, 1), box-shadow 160ms ease;
+}
+
+.gear-button:hover,
+.gear-button:focus-visible {
+    background: color-mix(in srgb, var(--qp-accent) 14%, rgba(255, 255, 255, 0.08));
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--qp-accent) 28%, transparent);
+    outline: none;
+}
+
+.gear-button:hover svg {
+    transform: rotate(32deg);
+}
+
+.gear-button svg {
+    transition: transform 280ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.gear-button:active {
+    transform: scale(0.93);
+}
+
+.settings {
+    animation: qp-panel-reveal 180ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@keyframes qp-panel-reveal {
+    from {
+        opacity: 0;
+        transform: translateY(-4px);
+    }
+    to {
+        opacity: 1;
+        transform: translateY(0);
+    }
+}
+
+.setting {
+    border-radius: 6px;
+    padding: 5px 8px;
+    margin-left: -8px;
+    margin-right: -8px;
+    transition: background-color 150ms ease;
+}
+
+.setting:hover {
+    background: color-mix(in srgb, var(--qp-accent) 8%, rgba(255, 255, 255, 0.05));
+}
+
+.bar-fill {
+    transition: width 320ms cubic-bezier(0.22, 1, 0.36, 1), background-color 200ms ease;
+}
+
+.empty-state {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    gap: 8px;
+    padding: 20px 18px 18px;
+    border-bottom: 1px solid var(--qp-border);
+}
+
+.empty-state-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 34px;
+    height: 34px;
+    border-radius: 10px;
+    color: var(--qp-accent);
+    background: color-mix(in srgb, var(--qp-accent) 14%, rgba(255, 255, 255, 0.05));
+    border: 1px solid color-mix(in srgb, var(--qp-accent) 26%, transparent);
+}
+
+.empty-state-title {
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--qp-text);
+}
+
+.empty-state-desc {
+    font-size: 11.5px;
+    line-height: 1.4;
+    color: var(--qp-muted);
+    max-width: 260px;
+}
+
+.refresh-button {
+    margin-top: 4px;
+    padding: 5px 12px;
+    border-radius: 6px;
+    font-size: 11.5px;
+    font-weight: 500;
+    color: var(--qp-text);
+    background: color-mix(in srgb, var(--qp-accent) 16%, rgba(255, 255, 255, 0.06));
+    border: 1px solid color-mix(in srgb, var(--qp-accent) 32%, transparent);
+    cursor: pointer;
+    transition: background-color 150ms ease, transform 120ms ease, border-color 150ms ease;
+}
+
+.refresh-button:hover,
+.refresh-button:focus-visible {
+    background: color-mix(in srgb, var(--qp-accent) 24%, rgba(255, 255, 255, 0.1));
+    border-color: color-mix(in srgb, var(--qp-accent) 48%, transparent);
+    outline: none;
+}
+
+.refresh-button:active {
+    transform: scale(0.96);
+}
+
+@media (prefers-reduced-motion: reduce) {
+    #flyout-root,
+    #flyout-root.is-reentering,
+    .settings,
+    .provider,
+    .provider::before,
+    .gear-button,
+    .gear-button svg,
+    .bar-fill,
+    .refresh-button {
+        animation: none !important;
+        transition: none !important;
+    }
 }
 
 .provider:last-of-type {

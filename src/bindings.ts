@@ -80,6 +80,7 @@ export type AppSnapshot_Deserialize = {
 	updatedUnixMs: number | null,
 	settings: AppSettings,
 	theme: ThemeTokens,
+	locale: string,
 };
 
 /**  Complete state payload pushed to both `pill` and `flyout` windows. */
@@ -89,6 +90,7 @@ export type AppSnapshot_Serialize = {
 	updatedUnixMs: number | null,
 	settings: AppSettings,
 	theme: ThemeTokens,
+	locale: string,
 };
 
 /**  Supported AI tools that QuotaPulse can auto-detect on Windows. */

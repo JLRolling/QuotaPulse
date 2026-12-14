@@ -11,6 +11,7 @@ use crate::io::autostart::set_windows_autostart;
 use crate::io::fs_probe::{env_detection_roots, WindowsFsProbe};
 use crate::io::providers;
 use crate::io::providers::claude::configure_claude_hooks;
+use crate::io::win_locale::detect_windows_ui_locale;
 use crate::io::win_taskbar::{
     focus_provider_window, position_flyout_window, snapshot_running_processes,
 };
@@ -26,17 +27,18 @@ const FLYOUT_TOGGLE_DEBOUNCE_MS: i64 = 250;
 pub async fn refresh_snapshot_internal(app: &AppHandle, state: &SharedState) -> AppSnapshot {
     let _refresh_guard = state.refresh_lock.lock().await;
 
-    let (providers_data, theme_opt) = tokio::task::spawn_blocking(|| {
+    let (providers_data, theme_opt, locale) = tokio::task::spawn_blocking(|| {
         let roots = env_detection_roots();
         let detected = detect_installed_providers(&WindowsFsProbe, &roots);
         let running_procs = snapshot_running_processes();
         let now_secs = Utc::now().timestamp();
         let data = providers::collect_all(&detected, &roots, &running_procs, now_secs);
         let theme = try_read_windows_theme_tokens();
-        (data, theme)
+        let locale = detect_windows_ui_locale();
+        (data, theme, locale)
     })
     .await
-    .unwrap_or_else(|_| (Vec::new(), None));
+    .unwrap_or_else(|_| (Vec::new(), None, detect_windows_ui_locale()));
 
     let now_ms = Utc::now().timestamp_millis() as f64;
     let snapshot = {
@@ -44,6 +46,7 @@ pub async fn refresh_snapshot_internal(app: &AppHandle, state: &SharedState) -> 
         guard.detected_count = providers_data.len() as u32;
         guard.providers = providers_data;
         guard.updated_unix_ms = now_ms;
+        guard.locale = locale;
         if let Some(theme) = theme_opt {
             guard.theme = theme;
         }
@@ -82,7 +85,7 @@ pub async fn toggle_flyout_internal(app: &AppHandle, state: &SharedState) -> Res
     let settings_open = state.settings_open.load(Ordering::Relaxed);
     position_flyout_window(
         &flyout,
-        snapshot.providers.len().max(1),
+        snapshot.providers.len(),
         total_rows,
         settings_open,
         true,
@@ -126,13 +129,7 @@ pub async fn set_flyout_settings_open(
         if flyout.is_visible().unwrap_or(false) {
             let snapshot = state.inner.read().await.clone();
             let total_rows: usize = snapshot.providers.iter().map(|p| p.windows.len()).sum();
-            position_flyout_window(
-                &flyout,
-                snapshot.providers.len().max(1),
-                total_rows,
-                open,
-                true,
-            );
+            position_flyout_window(&flyout, snapshot.providers.len(), total_rows, open, true);
         }
     }
     Ok(())

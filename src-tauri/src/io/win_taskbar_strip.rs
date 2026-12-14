@@ -162,6 +162,61 @@ struct StripDrawStyle {
 }
 
 #[cfg(windows)]
+unsafe fn draw_empty_slot(g: *mut GpGraphics, slot_w: f32, style: &StripDrawStyle) {
+    let s = style.scale;
+    let pad_x = 8.0 * s;
+    let top_y = ((style.height - 24.0 * s) / 2.0).max(2.0 * s);
+
+    // Muted QuotaPulse diamond icon matching active slot proportions.
+    let cx = pad_x + 7.5 * s;
+    let cy = top_y + 7.0 * s;
+    let r = 5.5 * s;
+    let mut pen: *mut GpPen = std::ptr::null_mut();
+    if GdipCreatePen1(style.track_color, 1.35 * s, UnitPixel, &mut pen).0 == 0 && !pen.is_null() {
+        let _ = GdipDrawLine(g, pen, cx, cy - r, cx + r, cy);
+        let _ = GdipDrawLine(g, pen, cx + r, cy, cx, cy + r);
+        let _ = GdipDrawLine(g, pen, cx, cy + r, cx - r, cy);
+        let _ = GdipDrawLine(g, pen, cx - r, cy, cx, cy - r);
+        let _ = GdipDeletePen(pen);
+    }
+
+    let wide: Vec<u16> = "--".encode_utf16().collect();
+    let mut text_brush: *mut GpSolidFill = std::ptr::null_mut();
+    if GdipCreateSolidFill(style.text_color, &mut text_brush).0 == 0 && !text_brush.is_null() {
+        let rect = RectF {
+            X: pad_x + 19.0 * s,
+            Y: top_y - 0.5 * s,
+            Width: (slot_w - pad_x * 2.0 - 18.0 * s).max(16.0 * s),
+            Height: 16.0 * s,
+        };
+        let _ = GdipDrawString(
+            g,
+            PCWSTR(wide.as_ptr()),
+            wide.len() as i32,
+            style.font,
+            &rect,
+            style.fmt,
+            text_brush.cast(),
+        );
+        let _ = GdipDeleteBrush(text_brush.cast());
+    }
+
+    let bar_x = pad_x;
+    let bar_w = (slot_w - pad_x * 2.0).max(12.0 * s);
+    let bar1_y = top_y + 17.5 * s;
+    let bar1_h = (2.5 * s).max(2.0);
+    let bar2_y = bar1_y + bar1_h + (1.5 * s).max(1.0);
+    let bar2_h = (1.5 * s).max(1.0);
+
+    let mut track_brush: *mut GpSolidFill = std::ptr::null_mut();
+    if GdipCreateSolidFill(style.track_color, &mut track_brush).0 == 0 && !track_brush.is_null() {
+        let _ = GdipFillRectangle(g, track_brush.cast(), bar_x, bar1_y, bar_w, bar1_h);
+        let _ = GdipFillRectangle(g, track_brush.cast(), bar_x, bar2_y, bar_w, bar2_h);
+        let _ = GdipDeleteBrush(track_brush.cast());
+    }
+}
+
+#[cfg(windows)]
 unsafe fn draw_slot(
     g: *mut GpGraphics,
     provider: &ProviderSnapshot,
@@ -445,44 +500,23 @@ unsafe fn render_layered_strip(hwnd: HWND, payload: &StripPayload) {
             let count = payload.snapshot.providers.len().max(1);
             let slot_w = (w as f32) / (count as f32);
 
+            let draw_style = StripDrawStyle {
+                height: h as f32,
+                scale: s,
+                phase,
+                text_color: text_col,
+                accent_rgb,
+                accent_color: accent_col,
+                accent_muted_color: accent_muted_col,
+                track_color: track_col,
+                attention_color: attention_col,
+                font,
+                fmt,
+            };
+
             if payload.snapshot.providers.is_empty() {
-                let mut b: *mut GpSolidFill = std::ptr::null_mut();
-                if GdipCreateSolidFill(text_col, &mut b).0 == 0 && !b.is_null() {
-                    let msg: Vec<u16> = "--".encode_utf16().collect();
-                    let rect = RectF {
-                        X: 0.0,
-                        Y: 0.0,
-                        Width: w as f32,
-                        Height: h as f32,
-                    };
-                    if !fmt.is_null() {
-                        let _ = GdipSetStringFormatAlign(fmt, StringAlignmentCenter);
-                    }
-                    let _ = GdipDrawString(
-                        g,
-                        PCWSTR(msg.as_ptr()),
-                        msg.len() as i32,
-                        font,
-                        &rect,
-                        fmt,
-                        b.cast(),
-                    );
-                    let _ = GdipDeleteBrush(b.cast());
-                }
+                draw_empty_slot(g, slot_w, &draw_style);
             } else {
-                let draw_style = StripDrawStyle {
-                    height: h as f32,
-                    scale: s,
-                    phase,
-                    text_color: text_col,
-                    accent_rgb,
-                    accent_color: accent_col,
-                    accent_muted_color: accent_muted_col,
-                    track_color: track_col,
-                    attention_color: attention_col,
-                    font,
-                    fmt,
-                };
                 for (idx, provider) in payload.snapshot.providers.iter().enumerate() {
                     let sx = (idx as f32) * slot_w;
                     if idx > 0 {

@@ -27,7 +27,10 @@ const ICON_BODIES: Record<ProviderId, string> = {
 };
 
 const GEAR_BODY =
-    '<circle cx="8" cy="8" r="2.2"/><path d="M8 1.6V3.2M8 12.8V14.4M1.6 8H3.2M12.8 8H14.4M3.5 3.5L4.6 4.6M11.4 11.4L12.5 12.5M12.5 3.5L11.4 4.6M4.6 11.4L3.5 12.5"/>';
+    '<path d="M6.89 1.70L9.11 1.70L9.69 3.83L10.77 4.45L12.90 3.89L14.01 5.81L12.46 7.37L12.46 8.63L14.01 10.19L12.90 12.11L10.77 11.55L9.69 12.17L9.11 14.30L6.89 14.30L6.31 12.17L5.23 11.55L3.10 12.11L1.99 10.19L3.54 8.63L3.54 7.37L1.99 5.81L3.10 3.89L5.23 4.45L6.31 3.83Z"/><circle cx="8" cy="8" r="2.1"/>';
+
+const EMPTY_BODY =
+    '<circle cx="8" cy="8" r="5.6" stroke-dasharray="2.4 2.2"/><path d="M5.5 8H10.5"/><path d="M8 5.5V10.5"/>';
 
 export function providerIconMarkup(id: ProviderId): string {
     return `${SVG_OPEN}${ICON_BODIES[id]}</svg>`;
@@ -35,4 +38,8 @@ export function providerIconMarkup(id: ProviderId): string {
 
 export function gearIconMarkup(): string {
     return `${SVG_OPEN}${GEAR_BODY}</svg>`;
+}
+
+export function emptyStateIconMarkup(): string {
+    return `${SVG_OPEN}${EMPTY_BODY}</svg>`;
 }
