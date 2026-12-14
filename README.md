@@ -18,6 +18,14 @@
   <img src="https://img.shields.io/badge/license-MIT-22C55E?style=flat-square" alt="MIT License" />
 </p>
 
+<p align="center">
+  <picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/icons/claude-light.svg" /><source media="(prefers-color-scheme: light)" srcset="docs/images/icons/claude-dark.svg" /><img src="docs/images/icons/claude-light.svg" width="16" height="16" align="absmiddle" alt="Claude Code" /></picture>&nbsp;<strong>Claude Code</strong> &nbsp;&middot;&nbsp;
+  <picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/icons/antigravity-light.svg" /><source media="(prefers-color-scheme: light)" srcset="docs/images/icons/antigravity-dark.svg" /><img src="docs/images/icons/antigravity-light.svg" width="16" height="16" align="absmiddle" alt="Antigravity" /></picture>&nbsp;<strong>Antigravity</strong> &nbsp;&middot;&nbsp;
+  <picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/icons/codex-light.svg" /><source media="(prefers-color-scheme: light)" srcset="docs/images/icons/codex-dark.svg" /><img src="docs/images/icons/codex-light.svg" width="16" height="16" align="absmiddle" alt="Codex CLI" /></picture>&nbsp;<strong>Codex CLI</strong> &nbsp;&middot;&nbsp;
+  <picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/icons/gemini-light.svg" /><source media="(prefers-color-scheme: light)" srcset="docs/images/icons/gemini-dark.svg" /><img src="docs/images/icons/gemini-light.svg" width="16" height="16" align="absmiddle" alt="Gemini CLI" /></picture>&nbsp;<strong>Gemini CLI</strong> &nbsp;&middot;&nbsp;
+  <picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/icons/cursor-light.svg" /><source media="(prefers-color-scheme: light)" srcset="docs/images/icons/cursor-dark.svg" /><img src="docs/images/icons/cursor-light.svg" width="16" height="16" align="absmiddle" alt="Cursor" /></picture>&nbsp;<strong>Cursor</strong>
+</p>
+
 ---
 
 **QuotaPulse** is a lightweight (~5.5 MB), local-first Windows 11 taskbar utility built with **Rust**, **Tauri v2**, and native **Win32 `GdiPlus` + DWM Clear Glass**. Instead of cluttered dashboards filled with billing tables and token graphs, QuotaPulse places only two calm metrics per installed AI coding tool directly inside your Windows taskbar: the **5-hour rolling percentage**, stacked **`5h` + `7d` weekly progress bars**, and a live **agent attention badge** (`Working` / `Needs input`).
@@ -41,11 +49,11 @@
 
 | Provider | Auto-Detection | Quota Windows | Activity / Attention Detection |
 | :--- | :--- | :--- | :--- |
-| **Claude Code** | `claude.exe`, `claude.cmd`, `~/.claude`, `CLAUDE_CONFIG_DIR` | OAuth `/api/oauth/usage` + persistent cache (`5h`, `7d Weekly`) + `statusline` hook | Process/node detection, session mtime, BOM-safe hooks (`Needs input`, `Working`) |
-| **Antigravity** | `agy.exe`, `~/.gemini/antigravity`, LocalAppData | Local daemon RPC (`Gemini 5h`, `Gemini 7d`, `Partner 7d`) + CLI fallback | Live daemon activity & brain approval status (`Working`, `Needs input`) |
-| **Gemini CLI** | `gemini.exe` / `gemini.cmd` | Local activity / fallback telemetry | Process & `~/.gemini/tmp` mtime tracking |
-| **Codex CLI** | `codex.exe` / `codex.cmd`, `~/.codex` | Local activity / fallback telemetry | Process & `~/.codex` activity tracking |
-| **Cursor** | `Cursor.exe`, `%APPDATA%\Cursor` | Read-only SQLite `state.vscdb` + workspace activity | Running IDE + workspace mtime tracking |
+| <picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/icons/claude-light.svg" /><source media="(prefers-color-scheme: light)" srcset="docs/images/icons/claude-dark.svg" /><img src="docs/images/icons/claude-light.svg" width="16" height="16" align="absmiddle" alt="Claude Code" /></picture>&nbsp;**Claude Code** | `claude.exe`, `claude.cmd`, `~/.claude`, `CLAUDE_CONFIG_DIR` | OAuth `/api/oauth/usage` + persistent cache (`5h`, `7d Weekly`) + `statusline` hook | Process/node detection, session mtime, BOM-safe hooks (`Needs input`, `Working`) |
+| <picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/icons/antigravity-light.svg" /><source media="(prefers-color-scheme: light)" srcset="docs/images/icons/antigravity-dark.svg" /><img src="docs/images/icons/antigravity-light.svg" width="16" height="16" align="absmiddle" alt="Antigravity" /></picture>&nbsp;**Antigravity** | `agy.exe`, `~/.gemini/antigravity`, LocalAppData | Local daemon RPC (`Gemini 5h`, `Gemini 7d`, `Partner 7d`) + CLI fallback | Live daemon activity & brain approval status (`Working`, `Needs input`) |
+| <picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/icons/gemini-light.svg" /><source media="(prefers-color-scheme: light)" srcset="docs/images/icons/gemini-dark.svg" /><img src="docs/images/icons/gemini-light.svg" width="16" height="16" align="absmiddle" alt="Gemini CLI" /></picture>&nbsp;**Gemini CLI** | `gemini.exe` / `gemini.cmd` | Local activity / fallback telemetry | Process & `~/.gemini/tmp` mtime tracking |
+| <picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/icons/codex-light.svg" /><source media="(prefers-color-scheme: light)" srcset="docs/images/icons/codex-dark.svg" /><img src="docs/images/icons/codex-light.svg" width="16" height="16" align="absmiddle" alt="Codex CLI" /></picture>&nbsp;**Codex CLI** | `codex.exe` / `codex.cmd`, `~/.codex` | Local activity / fallback telemetry | Process & `~/.codex` activity tracking |
+| <picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/icons/cursor-light.svg" /><source media="(prefers-color-scheme: light)" srcset="docs/images/icons/cursor-dark.svg" /><img src="docs/images/icons/cursor-light.svg" width="16" height="16" align="absmiddle" alt="Cursor" /></picture>&nbsp;**Cursor** | `Cursor.exe`, `%APPDATA%\Cursor` | Read-only SQLite `state.vscdb` + workspace activity | Running IDE + workspace mtime tracking |
 
 ---
 
@@ -108,10 +116,10 @@ QuotaPulse follows a strict 4-layer modular design with compile-time Rust-to-Typ
 src-tauri/src/
 ├── config/      # Constants & atomic JSON settings (%LOCALAPPDATA%\QuotaPulse)
 ├── models/      # ProviderSnapshot, QuotaWindow, ThemeTokens, AppSnapshot
-├── domain/      # OS-free logic: detection, parsers, attention FSM, 4-edge layout math
-├── io/          # Win32 Shell_TrayWnd strip, DWM glass, singleton mutex, locale, adapters
+├── domain/      # OS-free logic: detection, parsers, semver updater, attention FSM, 4-edge layout math
+├── io/          # Win32 Shell_TrayWnd strip, embedded vector logos, DWM glass, singleton mutex, locale, adapters
 └── ipc/         # Tauri v2 typed commands & live snapshot/theme events
-src/             # Zero-dependency TypeScript UI + Clear Glass CSS + multilingual i18n
+src/             # Zero-dependency TypeScript UI + Clear Glass CSS + embedded SVG brand paths + multilingual i18n
 ```
 
 ---
