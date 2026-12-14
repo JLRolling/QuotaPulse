@@ -106,9 +106,9 @@ const PL_DICT: UiDictionary = {
     progressAria: (label, percentText) => `${label}: ${percentText}`,
     windowLabel: (raw) =>
         raw
-            .replace(/\b7d Weekly\b/g, "7d Tygodniowy")
-            .replace(/\bWeekly\b/g, "Tygodniowy")
-            .replace(/\bMonthly\b/g, "Miesięczny"),
+            .replace(/\b7d Weekly\b/g, "7d Tyg.")
+            .replace(/\bWeekly\b/g, "Tyg.")
+            .replace(/\bMonthly\b/g, "Mies."),
     resetLabel: (raw) => {
         if (raw === "Local") return "Lokalny";
         if (raw === "Ready") return "Gotowy";

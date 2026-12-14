@@ -41,7 +41,7 @@ pub const PILL_LEFT_MARGIN_PX: f64 = 10.0;
 
 /// Logical flyout dimensions.
 pub const FLYOUT_WIDTH_PX: f64 = 328.0;
-pub const FLYOUT_BASE_HEIGHT_PX: f64 = 96.0;
-pub const FLYOUT_PROVIDER_HEADER_PX: f64 = 34.0;
-pub const FLYOUT_WINDOW_ROW_PX: f64 = 30.0;
+pub const FLYOUT_BASE_HEIGHT_PX: f64 = 104.0;
+pub const FLYOUT_PROVIDER_HEADER_PX: f64 = 38.0;
+pub const FLYOUT_WINDOW_ROW_PX: f64 = 26.0;
 pub const FLYOUT_GAP_ABOVE_TASKBAR_PX: f64 = 10.0;
