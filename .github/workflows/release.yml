@@ -1,0 +1,42 @@
+name: Release Windows x64
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Build Windows x64 executable
+        run: npm run tauri build -- --no-bundle
+
+      - name: Prepare release asset
+        shell: pwsh
+        run: Copy-Item "src-tauri\target\release\quotapulse.exe" "QuotaPulse-windows-x64.exe"
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: QuotaPulse-windows-x64.exe
+          generate_release_notes: true
