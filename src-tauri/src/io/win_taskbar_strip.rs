@@ -14,8 +14,9 @@ use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 #[cfg(windows)]
 use windows::Win32::Graphics::Gdi::{
-    CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GetDC, ReleaseDC, SelectObject,
-    AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION, DIB_RGB_COLORS,
+    CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GdiFlush, GetDC, ReleaseDC,
+    SelectObject, AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION,
+    DIB_RGB_COLORS,
 };
 #[cfg(windows)]
 use windows::Win32::Graphics::GdiPlus::{
@@ -45,7 +46,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 const WM_APP_RENDER: u32 = WM_APP + 1;
 const HOVER_TIMER_ID: usize = 1;
 const HOVER_CHECK_MS: u32 = 100;
-const PIXEL_FORMAT_32BPP_PARGB: i32 = 0x000E_200A;
+const PIXEL_FORMAT_32BPP_PARGB: i32 = 0x000E_200B;
 
 struct StripPayload {
     snapshot: AppSnapshot,
@@ -343,7 +344,8 @@ unsafe fn render_layered_strip(hwnd: HWND, payload: &StripPayload) {
     {
         let mut g: *mut GpGraphics = std::ptr::null_mut();
         if GdipGetImageGraphicsContext(gp_bmp.cast::<GpImage>(), &mut g).0 == 0 && !g.is_null() {
-            let _ = GdipGraphicsClear(g, 0x0000_0000);
+            // Alpha = 1 (0.4%) keeps the strip completely transparent while ensuring smooth mouse hit-testing across gaps.
+            let _ = GdipGraphicsClear(g, 0x0100_0000);
             let _ = GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
             let _ = GdipSetTextRenderingHint(g, TextRenderingHintAntiAliasGridFit);
 
@@ -471,6 +473,7 @@ unsafe fn render_layered_strip(hwnd: HWND, payload: &StripPayload) {
         AlphaFormat: AC_SRC_ALPHA as u8,
     };
 
+    let _ = GdiFlush();
     let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
     let _ = UpdateLayeredWindow(
         hwnd,
