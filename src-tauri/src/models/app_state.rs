@@ -7,7 +7,7 @@ use tauri_specta::Event;
 use tokio::sync::{Mutex, RwLock};
 
 use crate::config::settings::AppSettings;
-use crate::models::provider::ProviderSnapshot;
+use crate::models::provider::{ProviderMeta, ProviderSnapshot};
 use crate::models::theme::ThemeTokens;
 
 /// Available newer release metadata fetched from GitHub Releases.
@@ -27,6 +27,7 @@ pub struct UpdateInfo {
 pub struct AppSnapshot {
     pub app_version: String,
     pub detected_count: u32,
+    pub detected_providers: Vec<ProviderMeta>,
     pub providers: Vec<ProviderSnapshot>,
     pub updated_unix_ms: Option<f64>,
     pub settings: AppSettings,
@@ -39,6 +40,7 @@ pub struct AppSnapshot {
 #[derive(Clone, Default)]
 pub struct SharedState {
     pub inner: Arc<RwLock<AppSnapshot>>,
+    pub all_providers: Arc<RwLock<Vec<ProviderSnapshot>>>,
     pub refresh_lock: Arc<Mutex<()>>,
     pub last_flyout_hidden_ms: Arc<AtomicI64>,
     pub hidden_by_strip_click: Arc<AtomicBool>,

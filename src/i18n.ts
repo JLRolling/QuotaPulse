@@ -27,6 +27,13 @@ export interface UiDictionary {
     exhaustedBadge: string;
     warningBadge: string;
     resetInPrefix: (label: string) => string;
+    resetAtTooltip: (clock: string) => string;
+    paceTooltip: (percent: number) => string;
+    settingsGroupBehavior: string;
+    settingsGroupProviders: string;
+    settingsGroupTaskbar: string;
+    hiddenEmptyTitle: string;
+    hiddenEmptyDescription: string;
     activityOnlyHint: string;
     focusActionHint: (name: string) => string;
     launchActionHint: (name: string) => string;
@@ -130,4 +137,29 @@ export function formatAge(
     if (seconds < 5) return t.justNow;
     if (seconds < 60) return t.updatedSeconds(seconds);
     return t.updatedMinutes(Math.floor(seconds / 60));
+}
+
+const clockOnlyFormatters: Record<UiLocale, Intl.DateTimeFormat> = {
+    en: new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit", hour12: false }),
+    pl: new Intl.DateTimeFormat("pl-PL", { hour: "2-digit", minute: "2-digit", hour12: false }),
+};
+
+export function formatResetClockTime(
+    resetsAtUnix: number | null | undefined,
+    locale: UiLocale,
+    nowUnixSecs: number = Math.floor(Date.now() / 1000),
+): string | null {
+    if (
+        resetsAtUnix === null ||
+        resetsAtUnix === undefined ||
+        !Number.isFinite(resetsAtUnix) ||
+        resetsAtUnix <= nowUnixSecs
+    ) {
+        return null;
+    }
+    const date = new Date(resetsAtUnix * 1000);
+    if (resetsAtUnix - nowUnixSecs >= 86_400) {
+        return weeklyDateFormatters[locale].format(date);
+    }
+    return clockOnlyFormatters[locale].format(date);
 }

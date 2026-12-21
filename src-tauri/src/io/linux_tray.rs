@@ -99,10 +99,18 @@ pub fn handle_waybar_cli() -> bool {
     let procs = crate::io::linux_desktop::snapshot_running_processes();
     let now_secs = chrono::Utc::now().timestamp();
     let providers = crate::io::providers::collect_all(&detected, &roots, &procs, now_secs, false);
+    let settings = crate::config::settings::app_data_dir()
+        .map(|d| crate::config::settings::load_settings_from(&d.join("settings.json")))
+        .unwrap_or_default();
+    let visible = crate::domain::quota_status::filter_visible_providers(
+        providers,
+        &settings.hidden_providers,
+    );
     let snap = AppSnapshot {
         app_version: env!("CARGO_PKG_VERSION").to_string(),
-        detected_count: providers.len() as u32,
-        providers,
+        detected_count: detected.len() as u32,
+        providers: visible,
+        settings,
         ..Default::default()
     };
     println!("{}", format_waybar_json(&snap));

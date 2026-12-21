@@ -7,6 +7,7 @@ use specta::Type;
 use crate::config::constants::{
     DEFAULT_REFRESH_INTERVAL_SECS, MAX_REFRESH_INTERVAL_SECS, MIN_REFRESH_INTERVAL_SECS,
 };
+use crate::models::provider::ProviderId;
 
 /// User preference for anchoring the taskbar strip along the active Windows taskbar.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, Type)]
@@ -33,6 +34,8 @@ pub struct AppSettings {
     pub taskbar_placement: TaskbarPlacement,
     #[serde(default = "default_auto_update")]
     pub auto_update_enabled: bool,
+    #[serde(default)]
+    pub hidden_providers: Vec<ProviderId>,
 }
 
 impl Default for AppSettings {
@@ -43,16 +46,19 @@ impl Default for AppSettings {
             refresh_interval_secs: DEFAULT_REFRESH_INTERVAL_SECS,
             taskbar_placement: TaskbarPlacement::Auto,
             auto_update_enabled: true,
+            hidden_providers: Vec::new(),
         }
     }
 }
 
 impl AppSettings {
-    /// Clamps configurable intervals to safe bounds.
+    /// Clamps configurable intervals to safe bounds and deduplicates hidden providers.
     pub fn normalized(mut self) -> Self {
         self.refresh_interval_secs = self
             .refresh_interval_secs
             .clamp(MIN_REFRESH_INTERVAL_SECS, MAX_REFRESH_INTERVAL_SECS);
+        self.hidden_providers.sort();
+        self.hidden_providers.dedup();
         self
     }
 }

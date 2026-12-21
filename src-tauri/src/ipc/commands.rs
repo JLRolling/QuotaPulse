@@ -8,6 +8,7 @@ use crate::config::constants::FLYOUT_WINDOW_LABEL;
 use crate::config::settings::TaskbarPlacement;
 use crate::config::settings::{app_data_dir, save_settings_to};
 use crate::domain::detector::detect_installed_providers;
+use crate::domain::quota_status::filter_visible_providers;
 use crate::io::autostart::set_windows_autostart;
 use crate::io::fs_probe::{env_detection_roots, WindowsFsProbe};
 use crate::io::platform::{
@@ -17,7 +18,7 @@ use crate::io::platform::{
 use crate::io::providers;
 use crate::io::providers::claude::configure_claude_hooks;
 use crate::models::app_state::{AppSnapshot, SharedState, UpdateInfo};
-use crate::models::provider::{AgentAttentionState, ProviderId};
+use crate::models::provider::{AgentAttentionState, ProviderId, ProviderMeta};
 use crate::models::theme::ThemeTokens;
 
 const FLYOUT_STRIP_CLICK_GUARD_MS: i64 = 2000;
@@ -55,11 +56,24 @@ pub async fn refresh_snapshot_internal(
     }
 
     let now_ms = Utc::now().timestamp_millis() as f64;
+    let detected_providers: Vec<ProviderMeta> = providers_data
+        .iter()
+        .map(|p| ProviderMeta {
+            id: p.id,
+            name: p.name.clone(),
+        })
+        .collect();
+    {
+        let mut all_guard = state.all_providers.write().await;
+        *all_guard = providers_data.clone();
+    }
     let snapshot = {
         let mut guard = state.inner.write().await;
+        let visible = filter_visible_providers(providers_data, &guard.settings.hidden_providers);
         guard.app_version = env!("CARGO_PKG_VERSION").to_string();
-        guard.detected_count = providers_data.len() as u32;
-        guard.providers = providers_data;
+        guard.detected_count = detected_providers.len() as u32;
+        guard.detected_providers = detected_providers;
+        guard.providers = visible;
         guard.updated_unix_ms = Some(now_ms);
         guard.locale = locale;
         guard.clone()
@@ -337,6 +351,52 @@ pub async fn set_auto_update(
         guard.settings = updated_settings;
         guard.clone()
     };
+    let _ = snapshot.emit(&app);
+    Ok(snapshot)
+}
+
+#[tauri::command]
+pub async fn set_provider_visible(
+    provider_id: ProviderId,
+    visible: bool,
+    app: AppHandle,
+    state: State<'_, SharedState>,
+) -> Result<AppSnapshot, String> {
+    let mut updated_settings = state.inner.read().await.settings.clone();
+    if visible {
+        updated_settings
+            .hidden_providers
+            .retain(|&id| id != provider_id);
+    } else if !updated_settings.hidden_providers.contains(&provider_id) {
+        updated_settings.hidden_providers.push(provider_id);
+    }
+    let updated_settings = updated_settings.normalized();
+    let settings_to_save = updated_settings.clone();
+    tokio::task::spawn_blocking(move || {
+        if let Some(path) = app_data_dir().map(|d| d.join("settings.json")) {
+            save_settings_to(&path, &settings_to_save)?;
+        }
+        Ok::<(), String>(())
+    })
+    .await
+    .map_err(|e| format!("save settings task failed: {e}"))??;
+
+    let all_providers = state.all_providers.read().await.clone();
+    let snapshot = {
+        let mut guard = state.inner.write().await;
+        guard.providers =
+            filter_visible_providers(all_providers, &updated_settings.hidden_providers);
+        guard.settings = updated_settings;
+        guard.clone()
+    };
+    let flyout = app.get_webview_window(FLYOUT_WINDOW_LABEL);
+    update_status_surface(&app, &snapshot, flyout.as_ref());
+    if let Some(ref f) = flyout {
+        if f.is_visible().unwrap_or(false) {
+            let settings_open = state.settings_open.load(Ordering::Relaxed);
+            reposition_flyout(f, &snapshot, settings_open, false);
+        }
+    }
     let _ = snapshot.emit(&app);
     Ok(snapshot)
 }

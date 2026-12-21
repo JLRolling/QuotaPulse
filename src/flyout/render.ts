@@ -15,6 +15,27 @@ import {
 import { flyoutState } from "./state";
 
 let lastRenderedSettingsOpen = false;
+const boundScrollContainers = new WeakSet<HTMLElement>();
+
+function syncScrollEdges(el: HTMLElement): void {
+    const canScroll = el.scrollHeight > el.clientHeight + 2;
+    el.classList.toggle("has-scroll-top", canScroll && el.scrollTop > 2);
+    el.classList.toggle(
+        "has-scroll-bottom",
+        canScroll && el.scrollTop + el.clientHeight < el.scrollHeight - 2,
+    );
+}
+
+function bindScrollFadeObserver(el: HTMLElement): void {
+    if (boundScrollContainers.has(el)) return;
+    boundScrollContainers.add(el);
+    el.addEventListener("scroll", () => syncScrollEdges(el), { passive: true });
+    el.addEventListener("transitionend", () => syncScrollEdges(el));
+    if (typeof ResizeObserver === "function") {
+        const ro = new ResizeObserver(() => syncScrollEdges(el));
+        ro.observe(el);
+    }
+}
 
 export function applySnapshot(root: HTMLElement, snapshot: AppSnapshot_Serialize): void {
     applyThemeTokens(snapshot.theme);
@@ -80,6 +101,7 @@ export function renderFlyout(root: HTMLElement): void {
 
     const scrollContainer = existingScroll ?? h("div", "flyout-scroll");
     scrollContainer.dataset.sectionKey = "scroll";
+    bindScrollFadeObserver(scrollContainer);
 
     const scrollChildren: HTMLElement[] = [];
     if (flyoutState.errorBanner) {
@@ -124,19 +146,71 @@ export function renderFlyout(root: HTMLElement): void {
                 t,
                 onApplySnapshot,
                 onRender,
+                snapshot.detectedProviders.length > 0,
             ),
         );
     } else {
-        for (const p of snapshot.providers) {
+        const existingGridChildren = new Map<string, HTMLElement>();
+        for (const el of existingScrollChildren.values()) {
+            if (el.classList.contains("provider-activity-grid")) {
+                for (const child of Array.from(el.children)) {
+                    if (child instanceof HTMLElement && child.dataset.sectionKey) {
+                        existingGridChildren.set(child.dataset.sectionKey, child);
+                    }
+                }
+            }
+        }
+
+        let i = 0;
+        while (i < snapshot.providers.length) {
+            const p = snapshot.providers[i];
+            const isBareActivity =
+                p.displayMode === "activity" && (p.detailLabel ?? "").trim().length === 0;
+            if (isBareActivity) {
+                const run = [p];
+                let j = i + 1;
+                while (
+                    j < snapshot.providers.length &&
+                    snapshot.providers[j].displayMode === "activity" &&
+                    (snapshot.providers[j].detailLabel ?? "").trim().length === 0
+                ) {
+                    run.push(snapshot.providers[j]);
+                    j += 1;
+                }
+                if (run.length >= 2) {
+                    const gridKey = `activityGrid:${run[0].id}`;
+                    const grid =
+                        existingScrollChildren.get(gridKey) ?? h("div", "provider-activity-grid");
+                    grid.dataset.sectionKey = gridKey;
+                    const gridCards = run.map((item) => {
+                        const secKey = `provider:${item.id}`;
+                        return syncProviderSection(
+                            existingScrollChildren.get(secKey) ?? existingGridChildren.get(secKey),
+                            item,
+                            locale,
+                            t,
+                            onRender,
+                            true,
+                        );
+                    });
+                    reconcileChildren(grid, gridCards);
+                    scrollChildren.push(grid);
+                    i = j;
+                    continue;
+                }
+            }
+            const secKey = `provider:${p.id}`;
             scrollChildren.push(
                 syncProviderSection(
-                    existingScrollChildren.get(`provider:${p.id}`),
+                    existingScrollChildren.get(secKey) ?? existingGridChildren.get(secKey),
                     p,
                     locale,
                     t,
                     onRender,
+                    false,
                 ),
             );
+            i += 1;
         }
     }
     reconcileChildren(scrollContainer, scrollChildren);
@@ -149,6 +223,7 @@ export function renderFlyout(root: HTMLElement): void {
     ];
 
     reconcileChildren(root, children);
+    syncScrollEdges(scrollContainer);
 }
 
 export function refreshAge(): void {

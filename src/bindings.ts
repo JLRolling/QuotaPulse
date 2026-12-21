@@ -17,6 +17,7 @@ export const commands = {
 	setClaudeHooks: (enabled: boolean, options?: InvokeOptions) => __TAURI_INVOKE<AppSnapshot_Serialize>("set_claude_hooks", { enabled }, options),
 	setTaskbarPlacement: (placement: TaskbarPlacement, options?: InvokeOptions) => __TAURI_INVOKE<AppSnapshot_Serialize>("set_taskbar_placement", { placement }, options),
 	setAutoUpdate: (enabled: boolean, options?: InvokeOptions) => __TAURI_INVOKE<AppSnapshot_Serialize>("set_auto_update", { enabled }, options),
+	setProviderVisible: (providerId: ProviderId, visible: boolean, options?: InvokeOptions) => __TAURI_INVOKE<AppSnapshot_Serialize>("set_provider_visible", { providerId, visible }, options),
 	checkForUpdates: (options?: InvokeOptions) => __TAURI_INVOKE<UpdateInfo_Serialize | null>("check_for_updates", undefined, options),
 	installUpdate: (options?: InvokeOptions) => __TAURI_INVOKE<null>("install_update", undefined, options),
 };
@@ -77,6 +78,7 @@ export type AppSettings_Deserialize = {
 	refreshIntervalSecs: number,
 	taskbarPlacement?: TaskbarPlacement,
 	autoUpdateEnabled?: boolean,
+	hiddenProviders?: ProviderId[],
 };
 
 /**  Persistent user preferences stored under `%LOCALAPPDATA%\QuotaPulse\settings.json`. */
@@ -86,6 +88,7 @@ export type AppSettings_Serialize = {
 	refreshIntervalSecs: number,
 	taskbarPlacement: TaskbarPlacement,
 	autoUpdateEnabled: boolean,
+	hiddenProviders: ProviderId[],
 };
 
 /**  Complete state payload pushed to both `pill` and `flyout` windows. */
@@ -95,6 +98,7 @@ export type AppSnapshot = AppSnapshot_Serialize | AppSnapshot_Deserialize;
 export type AppSnapshot_Deserialize = {
 	appVersion: string,
 	detectedCount: number,
+	detectedProviders: ProviderMeta[],
 	providers: ProviderSnapshot_Deserialize[],
 	updatedUnixMs?: number | null,
 	settings: AppSettings_Deserialize,
@@ -107,6 +111,7 @@ export type AppSnapshot_Deserialize = {
 export type AppSnapshot_Serialize = {
 	appVersion: string,
 	detectedCount: number,
+	detectedProviders: ProviderMeta[],
 	providers: ProviderSnapshot_Serialize[],
 	updatedUnixMs: number | null,
 	settings: AppSettings_Serialize,
@@ -120,6 +125,12 @@ export type DisplayMode = "quota" | "activity";
 
 /**  Supported AI tools that QuotaPulse can auto-detect on Windows. */
 export type ProviderId = "claudeCode" | "antigravity" | "codexCli" | "geminiCli" | "cursor" | "ollama";
+
+/**  Lightweight identifier and display name for installed providers (including hidden ones). */
+export type ProviderMeta = {
+	id: ProviderId,
+	name: string,
+};
 
 /**  Aggregated state for a single auto-detected AI provider. */
 export type ProviderSnapshot = ProviderSnapshot_Serialize | ProviderSnapshot_Deserialize;

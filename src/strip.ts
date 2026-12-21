@@ -3,6 +3,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { commands, events, type AppSnapshot, type ProviderSnapshot } from "./bindings";
 import { clampPercent, formatPercent } from "./dom";
 import { reconcileChildren, setClassIfChanged, setTextIfChanged } from "./flyout/reconcile";
+import { formatResetClockTime, getDictionary } from "./i18n";
 import { providerIconMarkup } from "./icons";
 import { providerQuotaSeverity, quotaSeverity } from "./quotaStatus";
 import { applyThemeTokens } from "./theme";
@@ -167,8 +168,36 @@ function stripRenderKey(snapshot: AppSnapshot): string {
         .join("|");
 }
 
+function buildStripTooltip(snapshot: AppSnapshot): string {
+    const { locale, t } = getDictionary(snapshot.locale);
+    if (snapshot.providers.length === 0) {
+        return snapshot.detectedProviders.length > 0 ? t.hiddenEmptyTitle : t.emptyTitle;
+    }
+    return snapshot.providers
+        .map((p) => {
+            if (p.displayMode === "quota") {
+                const p5 = formatPercent(p.primaryPercent);
+                const p7 = formatPercent(p.weeklyPercent);
+                const shortWin = p.windows.find((w) => w.kind === "short");
+                const clock = shortWin
+                    ? formatResetClockTime(shortWin.resetsAtUnix ?? null, locale)
+                    : null;
+                return clock
+                    ? `${p.name}: 5h ${p5} (${clock}) · 7d ${p7}`
+                    : `${p.name}: 5h ${p5} · 7d ${p7}`;
+            }
+            const status = t.status[p.attention];
+            return p.detailLabel ? `${p.name}: ${status} · ${p.detailLabel}` : `${p.name}: ${status}`;
+        })
+        .join("\n");
+}
+
 function renderStrip(root: HTMLElement, snapshot: AppSnapshot): void {
     applyThemeTokens(snapshot.theme);
+    const tip = buildStripTooltip(snapshot);
+    if (root.title !== tip) {
+        root.title = tip;
+    }
     const key = stripRenderKey(snapshot);
     if (key === lastStripRenderKey) {
         return;

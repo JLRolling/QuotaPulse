@@ -35,7 +35,7 @@
 
 ## Real Screenshots
 
-| Clear Glass Flyout (`Claude` + `Antigravity`) | Settings (OS Auto-Locale &amp; Taskbar Alignment) |
+| Clear Glass Flyout (Pace Markers &amp; Compact Activity Grid) | Settings (Fluent Toggles &amp; Visible Tools) |
 | :---: | :---: |
 | <img src="docs/images/preview-flyout.png" alt="QuotaPulse Clear Glass Flyout Screenshot" width="380" /> | <img src="docs/images/preview-settings.png" alt="QuotaPulse Settings Screenshot" width="380" /> |
 
@@ -67,8 +67,11 @@
 ## Key Features
 
 * **True Clear Glass & OS Theme Sync:** Uses DWM blur-behind + rounded corners on Windows and transparent WebKitGTK Clear Glass on Linux, automatically inheriting **Light/Dark** polarity (`UISettings` on Windows; XDG Desktop Portal / `gsettings` / GTK / KDE on Linux), **System Accent Color**, and **OS display language** (`English` & `Polish`, via `GetUserDefaultUILanguage` / `LC_ALL` / `LANG`).
-* **Compact Activity-Only Mode & Threshold Alerts (`80%` / `100%`):** Providers without percentage quota windows (such as **Ollama**, **Gemini Desktop/CLI**, or **Cursor**) render as compact `32px` taskbar icon slots and clean `.provider-activity` cards without empty `--` bars. Quota providers highlight `>=80%` usage with an amber warning pulse and `100%` exhaustion with coral-red bars, a pulsing icon halo, and an `Exhausted` / `Wyczerpany` badge.
-* **Native Taskbar & Panel Integration:** On Windows 11, embeds natively via `SetParent` (`Shell_TrayWnd`) across **Bottom**, **Top**, **Left**, and **Right** taskbars with Centered vs Left-aligned auto-detection. On Linux, renders a dynamic `32x32` RGBA `linux-ksni` StatusNotifierItem tray icon + multi-provider tooltip and exports live Waybar/Polybar JSON (`--waybar` / `$XDG_RUNTIME_DIR/quotapulse-waybar.json`).
+* **Pace Markers &amp; Reset Clock Hover:** Every rolling `5h` and `7d` bar renders a thin vertical pace marker derived from `resetsAtUnix` showing even consumption pace (`Równe tempo: XX%` / `Even pace: XX%`). Hovering a reset countdown reveals the exact local clock time (`HH:MM`) with `tabular-nums` stability.
+* **Compact Activity-Only Grid &amp; Threshold Alerts (`80%` / `100%`):** Providers without percentage quota windows (such as **Ollama**, **Gemini Desktop/CLI**, or **Cursor**) render as compact `32px` taskbar icon slots and pair cleanly into a 2-column grid inside the flyout when idle without detail text. Quota providers highlight `>=80%` usage with an amber warning pulse and `100%` exhaustion with a clean left-edge danger gradient, pulsing bar, and `Exhausted` / `Wyczerpany` badge.
+* **Smooth Zero-Resize Settings &amp; Fluent Controls:** Clicking the gear icon smoothly expands a CSS `grid-template-rows` accordion inside the fixed flyout window (`DELTA_Y=0, DELTA_H=0` — zero DWM/WebView2 resize jump), featuring native-style Fluent Toggle switches, **per-provider visibility chips** (`Visible tools` / `Widoczne narzędzia`, synced across strip, flyout, and `--waybar`), arrowless thin scrollbar, and soft scroll-edge fade masks.
+* **Native Taskbar &amp; Panel Integration with Tooltips:** On Windows 11, embeds natively via `SetParent` (`Shell_TrayWnd`) across **Bottom**, **Top**, **Left**, and **Right** taskbars with Centered vs Left-aligned auto-detection, `TaskbarCreated` recovery, and a native Win32 hover tooltip (`TOOLTIPS_CLASSW`) displaying `5h`/`7d` percentages and local reset times. On Linux, renders a dynamic `32x32` RGBA `linux-ksni` StatusNotifierItem tray icon + tooltip, a floating Clear Glass strip with localized hover tooltip, and live cached Waybar/Polybar JSON (`--waybar` / `$XDG_RUNTIME_DIR/quotapulse-waybar.json`).
+* **Low-Overhead Polling &amp; Streaming Verified Updates:** Reuses GDI+/bitmap surfaces across taskbar frames, skips redundant `SetWindowPos`/IPC emits on hidden Windows flyouts, caches Antigravity failures (`60s` backoff) and Waybar payloads, reads `.codex/sessions` in a single pass, and streams release downloads directly through a 64 KiB SHA-256 verifier without buffering installers in RAM.
 * **Click-to-Focus or Launch Any AI Tool:** Click any detected provider row inside the flyout to bring its running window to focus (`SetForegroundWindow` on Windows; `hyprctl` / `swaymsg` / `wmctrl` / `xdotool` on Linux)—or automatically launch it in its GUI app or terminal emulator.
 * **Single-Instance & Clean Lifecycle:** Enforced via a Win32 mutex on Windows and `$XDG_RUNTIME_DIR/quotapulse.sock` on Linux; launching a second instance toggles the active flyout cleanly.
 * **Cross-Platform Packaging & Verified Updates:** Interactive NSIS installer (`Per-User` / `Program Files`) + Portable `.exe` on Windows; `.AppImage` + `.deb` on Linux. Checks [GitHub Releases](https://github.com/JLRolling/QuotaPulse/releases) every 6 hours with SHA-256 verification and supports 1-click self-updates on Portable `.exe`, Per-User NSIS, and `.AppImage`.
@@ -80,8 +83,8 @@
 
 | Platform | Target Integration | Status |
 | :--- | :--- | :--- |
-| **Windows 11 x64** | Native `Shell_TrayWnd` Clear Glass strip + DWM blur-behind flyout + NSIS/Portable | **Released (`v0.4.4`)** |
-| **Linux (Wayland & X11)** | Floating Clear Glass strip (`strip`) + `linux-ksni` tray + Waybar JSON (`--waybar`) + Clear Glass flyout + `.AppImage` / `.deb` | **Released (`v0.4.4`)** |
+| **Windows 11 x64** | Native `Shell_TrayWnd` Clear Glass strip + tooltip + DWM blur-behind flyout + NSIS/Portable | **Released (`v0.5.0`)** |
+| **Linux (Wayland & X11)** | Floating Clear Glass strip (`strip`) + tooltip + `linux-ksni` tray + Waybar JSON (`--waybar`) + Clear Glass flyout + `.AppImage` / `.deb` | **Released (`v0.5.0`)** |
 | **macOS (Apple Silicon & Intel)** | Native Menu Bar (`NSStatusItem`) + Clear Glass Popover (`NSVisualEffectView`) + `.dmg` | **Planned** |
 
 ---

@@ -7,15 +7,27 @@ import type {
     UpdateInfo,
 } from "../bindings";
 import { clampPercent, formatPercent, h, svgIcon } from "../dom";
-import { formatAge, formatWindowReset, type UiDictionary, type UiLocale } from "../i18n.ts";
+import {
+    formatAge,
+    formatResetClockTime,
+    formatWindowReset,
+    type UiDictionary,
+    type UiLocale,
+} from "../i18n.ts";
 export { formatAge };
 import {
+    arrowUpRightIconMarkup,
     emptyStateIconMarkup,
     gearIconMarkup,
     providerIconMarkup,
     refreshIconMarkup,
 } from "../icons.ts";
-import { providerQuotaSeverity, quotaSeverity, type QuotaSeverity } from "../quotaStatus.ts";
+import {
+    computeWindowPacePercent,
+    providerQuotaSeverity,
+    quotaSeverity,
+    type QuotaSeverity,
+} from "../quotaStatus.ts";
 import {
     reconcileChildren,
     setAttrIfChanged,
@@ -36,6 +48,7 @@ const providerBindings = new WeakMap<
 >();
 const checkboxHandlers = new WeakMap<HTMLInputElement, (enabled: boolean) => void>();
 const placementHandlers = new WeakMap<HTMLButtonElement, () => void>();
+const providerChipHandlers = new WeakMap<HTMLButtonElement, () => void>();
 const panelCallbacks = new WeakMap<HTMLElement, RenderCallbacks>();
 const updateInfoBindings = new WeakMap<HTMLElement, UpdateInfo>();
 let settingsOpenChain: Promise<void> = Promise.resolve();
@@ -59,7 +72,7 @@ function statusTag(
     const exhausted =
         cardSeverity === "exhausted" ? h("span", "exhausted-badge", t.exhaustedBadge) : null;
 
-    let statusNode: HTMLElement;
+    let statusNode: HTMLElement | null;
     switch (provider.attention) {
         case "needsInput":
             statusNode = h("span", "status status-attention", t.status.needsInput);
@@ -73,11 +86,51 @@ function statusTag(
             );
             break;
         default:
-            statusNode = h("span", "status status-muted", t.status.idle);
+            statusNode =
+                cardSeverity === "exhausted"
+                    ? null
+                    : h("span", "status status-muted", t.status.idle);
             break;
     }
-    const badges = [exhausted, stale, statusNode].filter((n): n is HTMLElement => n !== null);
-    return badges.length > 1 ? h("span", "provider-badges", ...badges) : statusNode;
+    const actionHint = svgIcon(arrowUpRightIconMarkup(), "provider-action-hint");
+    const badges = [exhausted, stale, statusNode, actionHint].filter(
+        (n): n is HTMLElement => n !== null,
+    );
+    return h("span", "provider-badges", ...badges);
+}
+
+function bindResetClockHover(resetEl: HTMLElement): void {
+    if (resetEl.dataset.hoverBound === "1") return;
+    resetEl.dataset.hoverBound = "1";
+    resetEl.addEventListener("pointerenter", () => {
+        const clock = resetEl.dataset.clockText;
+        if (clock) setTextIfChanged(resetEl, clock);
+    });
+    resetEl.addEventListener("pointerleave", () => {
+        const rel = resetEl.dataset.relText;
+        if (rel) setTextIfChanged(resetEl, rel);
+    });
+}
+
+function syncPaceMarker(track: HTMLElement, pace: number | null, t: UiDictionary): void {
+    let marker = track.querySelector<HTMLElement>(".pace-marker");
+    if (pace === null) {
+        marker?.remove();
+        return;
+    }
+    if (!marker) {
+        marker = h("span", "pace-marker");
+        marker.setAttribute("aria-hidden", "true");
+        track.appendChild(marker);
+    }
+    const leftVal = `${pace}%`;
+    if (marker.style.left !== leftVal) {
+        marker.style.left = leftVal;
+    }
+    const tip = t.paceTooltip(pace);
+    if (marker.title !== tip) {
+        marker.title = tip;
+    }
 }
 
 function syncQuotaRow(
@@ -88,6 +141,8 @@ function syncQuotaRow(
 ): HTMLElement {
     const clamped = clampPercent(window.usedPercent);
     const sev = quotaSeverity(window.usedPercent);
+    const pace = computeWindowPacePercent(window);
+    const clock = formatResetClockTime(window.resetsAtUnix, locale);
     const barClass = window.kind === "short" ? "bar-short" : "bar-weekly";
     const pctText = formatPercent(window.usedPercent);
     const labelText = t.windowLabel(window.label);
@@ -96,6 +151,7 @@ function syncQuotaRow(
         sev === "exhausted" && resetText !== t.resettingLabel && resetText !== t.localFallback
             ? t.resetInPrefix(resetText)
             : resetText;
+    const resetTitle = clock ? t.resetAtTooltip(clock) : "";
 
     const rowClasses = ["quota-row"];
     if (sev === "warning") rowClasses.push("is-warning");
@@ -122,7 +178,14 @@ function syncQuotaRow(
             if (fillEl.style.width !== widthPct) {
                 fillEl.style.width = widthPct;
             }
-            setTextIfChanged(resetEl, resetDisplay);
+            syncPaceMarker(trackEl, pace, t);
+            resetEl.dataset.relText = resetDisplay;
+            resetEl.dataset.clockText = clock ?? "";
+            if (resetEl.title !== resetTitle) resetEl.title = resetTitle;
+            if (!resetEl.matches(":hover")) {
+                setTextIfChanged(resetEl, resetDisplay);
+            }
+            bindResetClockHover(resetEl);
             return existing;
         }
     }
@@ -135,6 +198,13 @@ function syncQuotaRow(
     track.setAttribute("aria-valuemax", "100");
     track.setAttribute("aria-valuenow", ariaVal);
     track.setAttribute("aria-label", ariaLabel);
+    syncPaceMarker(track, pace, t);
+
+    const resetEl = h("span", "quota-reset", resetDisplay);
+    resetEl.dataset.relText = resetDisplay;
+    resetEl.dataset.clockText = clock ?? "";
+    if (resetTitle) resetEl.title = resetTitle;
+    bindResetClockHover(resetEl);
 
     const row = h(
         "div",
@@ -142,7 +212,7 @@ function syncQuotaRow(
         h("span", "quota-label", labelText),
         h("span", "quota-percent", pctText),
         track,
-        h("span", "quota-reset", resetDisplay),
+        resetEl,
     );
     row.dataset.windowKey = `${window.kind}:${window.label}`;
     return row;
@@ -167,6 +237,7 @@ export function syncProviderSection(
     locale: UiLocale,
     t: UiDictionary,
     onRender: () => void,
+    compact = false,
 ): HTMLElement {
     const isActivityOnly = provider.displayMode === "activity";
     const cardSeverity = providerQuotaSeverity(provider);
@@ -181,6 +252,7 @@ export function syncProviderSection(
     if (cardSeverity === "exhausted") classes.push("provider-exhausted");
     if (isActivityOnly) {
         classes.push("provider-activity");
+        if (compact) classes.push("is-compact");
         if (detailText.length > 0) classes.push("has-detail");
     }
     const sectionClassName = classes.join(" ");
@@ -280,7 +352,10 @@ export function syncEmptyStateSection(
     t: UiDictionary,
     onApplySnapshot: (snap: AppSnapshot_Serialize) => void,
     onRender: () => void,
+    allHidden = false,
 ): HTMLElement {
+    const titleText = allHidden ? t.hiddenEmptyTitle : t.emptyTitle;
+    const descText = allHidden ? t.hiddenEmptyDescription : t.emptyDescription;
     const btnText = flyoutState.scanning ? t.emptyScanning : t.emptyScanAgain;
 
     if (existing) {
@@ -289,10 +364,11 @@ export function syncEmptyStateSection(
         const descEl = existing.querySelector<HTMLElement>(".empty-state-desc");
         const btnEl = existing.querySelector<HTMLButtonElement>(".refresh-button");
         if (titleEl && descEl && btnEl) {
-            setTextIfChanged(titleEl, t.emptyTitle);
-            setTextIfChanged(descEl, t.emptyDescription);
+            setTextIfChanged(titleEl, titleText);
+            setTextIfChanged(descEl, descText);
             setTextIfChanged(btnEl, btnText);
             btnEl.disabled = flyoutState.scanning;
+            btnEl.hidden = allHidden;
             return existing;
         }
     }
@@ -300,14 +376,15 @@ export function syncEmptyStateSection(
     const refreshButton = h("button", "refresh-button", btnText);
     refreshButton.type = "button";
     refreshButton.disabled = flyoutState.scanning;
+    refreshButton.hidden = allHidden;
     refreshButton.dataset.focusKey = "refresh";
 
     const section = h(
         "section",
         "empty-state",
         svgIcon(emptyStateIconMarkup(), "empty-state-icon"),
-        h("div", "empty-state-title", t.emptyTitle),
-        h("p", "empty-state-desc", t.emptyDescription),
+        h("div", "empty-state-title", titleText),
+        h("p", "empty-state-desc", descText),
         refreshButton,
     );
     section.dataset.sectionKey = "emptyState";
@@ -342,7 +419,7 @@ function createCheckbox(
     checked: boolean,
     onChange: (enabled: boolean) => void,
 ): HTMLElement {
-    const input = h("input");
+    const input = h("input", "toggle-input");
     input.type = "checkbox";
     input.checked = checked;
     input.disabled = flyoutState.savingSetting;
@@ -351,7 +428,10 @@ function createCheckbox(
     input.addEventListener("change", () => {
         checkboxHandlers.get(input)?.(input.checked);
     });
-    const row = h("label", "setting", input, h("span", undefined, label));
+    const track = h("span", "toggle-track", h("span", "toggle-thumb"));
+    track.setAttribute("aria-hidden", "true");
+    const control = h("span", "toggle-control", input, track);
+    const row = h("label", "setting toggle-row", h("span", "setting-label", label), control);
     row.dataset.settingKey = key;
     return row;
 }
@@ -366,7 +446,7 @@ function updateCheckbox(
     const row = panel.querySelector<HTMLElement>(`[data-setting-key="${CSS.escape(key)}"]`);
     if (!row) return;
     const input = row.querySelector<HTMLInputElement>("input");
-    const span = row.querySelector<HTMLElement>("span");
+    const span = row.querySelector<HTMLElement>(".setting-label");
     if (input) {
         checkboxHandlers.set(input, onChange);
         if (input.checked !== checked) input.checked = checked;
@@ -377,6 +457,88 @@ function updateCheckbox(
     if (span) {
         setTextIfChanged(span, label);
     }
+}
+
+function syncProviderChips(
+    panel: HTMLElement,
+    snapshot: AppSnapshot_Serialize,
+    t: UiDictionary,
+    onApplySnapshot: (snap: AppSnapshot_Serialize) => void,
+    onRender: () => void,
+): void {
+    let section = panel.querySelector<HTMLElement>(".provider-visibility-row");
+    const detected = snapshot.detectedProviders;
+    if (detected.length === 0) {
+        section?.remove();
+        return;
+    }
+
+    const hiddenSet = new Set(snapshot.settings.hiddenProviders);
+    if (!section) {
+        section = h(
+            "div",
+            "provider-visibility-row",
+            h("span", "settings-group-label", t.settingsGroupProviders),
+            h("div", "provider-chip-group"),
+        );
+        const anchor = panel.querySelector<HTMLElement>('[data-group-label="taskbar"]');
+        if (anchor) {
+            panel.insertBefore(section, anchor);
+        } else {
+            panel.append(section);
+        }
+    }
+
+    const labelEl = section.querySelector<HTMLElement>(".settings-group-label");
+    if (labelEl) setTextIfChanged(labelEl, t.settingsGroupProviders);
+
+    const group = section.querySelector<HTMLElement>(".provider-chip-group");
+    if (!group) return;
+
+    const existing = new Map<string, HTMLButtonElement>();
+    for (const child of Array.from(group.children)) {
+        if (child instanceof HTMLButtonElement && child.dataset.providerId) {
+            existing.set(child.dataset.providerId, child);
+        }
+    }
+
+    const nextChips: HTMLButtonElement[] = detected.map((meta) => {
+        const isVisible = !hiddenSet.has(meta.id);
+        let chip = existing.get(meta.id);
+        if (!chip) {
+            chip = h(
+                "button",
+                isVisible ? "provider-chip is-active" : "provider-chip",
+                svgIcon(providerIconMarkup(meta.id), "provider-chip-icon"),
+                h("span", undefined, meta.name),
+            );
+            chip.type = "button";
+            chip.dataset.providerId = meta.id;
+            chip.dataset.focusKey = `providerToggle:${meta.id}`;
+            const targetChip = chip;
+            chip.addEventListener("click", () => {
+                providerChipHandlers.get(targetChip)?.();
+            });
+        } else {
+            setClassIfChanged(chip, isVisible ? "provider-chip is-active" : "provider-chip");
+            const textSpan = chip.querySelector<HTMLElement>(":scope > span:last-child");
+            if (textSpan) setTextIfChanged(textSpan, meta.name);
+        }
+        chip.disabled = flyoutState.savingSetting;
+        setAttrIfChanged(chip, "aria-pressed", String(isVisible));
+        providerChipHandlers.set(chip, () => {
+            if (flyoutState.savingSetting) return;
+            toggleSetting(
+                () => commands.setProviderVisible(meta.id, !isVisible),
+                t,
+                onApplySnapshot,
+                onRender,
+            );
+        });
+        return chip;
+    });
+
+    reconcileChildren(group, nextChips);
 }
 
 function toggleSetting(
@@ -636,6 +798,14 @@ export function syncSettingsPanel(
         );
         updatePlacementSelector(existing, snapshot, t, onApplySnapshot, onRender);
         updateVersionRow(existing, snapshot, t);
+        const behaviorLabel = existing.querySelector<HTMLElement>('[data-group-label="behavior"]');
+        if (behaviorLabel) setTextIfChanged(behaviorLabel, t.settingsGroupBehavior);
+        const taskbarLabel = existing.querySelector<HTMLElement>('[data-group-label="taskbar"]');
+        if (taskbarLabel) setTextIfChanged(taskbarLabel, t.settingsGroupTaskbar);
+        const innerPanel = existing.querySelector<HTMLElement>(".settings");
+        if (innerPanel) {
+            syncProviderChips(innerPanel, snapshot, t, onApplySnapshot, onRender);
+        }
         return existing;
     }
 
@@ -645,9 +815,15 @@ export function syncSettingsPanel(
     accordion.toggleAttribute("inert", !isOpen);
     panelCallbacks.set(accordion, { t, onApplySnapshot, onRender });
 
+    const behaviorGroup = h("span", "settings-group-label", t.settingsGroupBehavior);
+    behaviorGroup.dataset.groupLabel = "behavior";
+    const taskbarGroup = h("span", "settings-group-label", t.settingsGroupTaskbar);
+    taskbarGroup.dataset.groupLabel = "taskbar";
+
     const inner = h("div", "settings-inner");
     const panel = h("div", "settings");
     panel.append(
+        behaviorGroup,
         createCheckbox("setting:autostart", t.autostartLabel, snapshot.settings.autostartEnabled, (enabled) =>
             toggleSetting(() => commands.setAutostart(enabled), t, onApplySnapshot, onRender),
         ),
@@ -665,9 +841,11 @@ export function syncSettingsPanel(
             (enabled) =>
                 toggleSetting(() => commands.setAutoUpdate(enabled), t, onApplySnapshot, onRender),
         ),
+        taskbarGroup,
         createPlacementSelector(snapshot, t, onApplySnapshot, onRender),
         createVersionRow(accordion, snapshot, t),
     );
+    syncProviderChips(panel, snapshot, t, onApplySnapshot, onRender);
     inner.append(panel);
     accordion.append(inner);
     return accordion;

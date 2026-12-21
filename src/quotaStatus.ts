@@ -48,3 +48,29 @@ export function providerQuotaSeverity(
     }
     return best;
 }
+
+const SHORT_WINDOW_SECS = 5 * 3600;
+const WEEKLY_WINDOW_SECS = 7 * 86_400;
+
+/**
+ * Returns the elapsed percentage (0.1..99.9) of a rolling 5h/7d window for rendering a pace marker.
+ */
+export function computeWindowPacePercent(
+    win: { kind: "short" | "weekly"; resetsAtUnix: number | null | undefined },
+    nowUnixSecs: number = Math.floor(Date.now() / 1000),
+): number | null {
+    if (
+        win.resetsAtUnix === null ||
+        win.resetsAtUnix === undefined ||
+        !Number.isFinite(win.resetsAtUnix)
+    ) {
+        return null;
+    }
+    const duration = win.kind === "short" ? SHORT_WINDOW_SECS : WEEKLY_WINDOW_SECS;
+    const remaining = win.resetsAtUnix - nowUnixSecs;
+    if (remaining <= 0 || remaining >= duration) {
+        return null;
+    }
+    const elapsedPct = ((duration - remaining) / duration) * 100;
+    return Math.round(elapsedPct * 10) / 10;
+}

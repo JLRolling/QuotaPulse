@@ -30,6 +30,9 @@ const EMPTY_BODY =
 const REFRESH_BODY =
     '<path d="M13.2 8a5.2 5.2 0 1 1-1.35-3.5"/><path d="M13.4 2.8v2.6h-2.6"/>';
 
+const ARROW_UP_RIGHT_BODY =
+    '<path d="M5 11L11 5"/><path d="M6.5 5H11v4.5"/>';
+
 export function providerIconMarkup(id: ProviderId): string {
     return `${BRAND_SVG_OPEN}<path d="${ICON_PATHS[id]}"/></svg>`;
 }
@@ -44,4 +47,8 @@ export function emptyStateIconMarkup(): string {
 
 export function refreshIconMarkup(): string {
     return `${STROKE_SVG_OPEN}${REFRESH_BODY}</svg>`;
+}
+
+export function arrowUpRightIconMarkup(): string {
+    return `${STROKE_SVG_OPEN}${ARROW_UP_RIGHT_BODY}</svg>`;
 }

@@ -80,6 +80,14 @@ pub struct QuotaWindow {
     pub resets_at_unix: Option<f64>,
 }
 
+/// Lightweight identifier and display name for installed providers (including hidden ones).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderMeta {
+    pub id: ProviderId,
+    pub name: String,
+}
+
 /// Aggregated state for a single auto-detected AI provider.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Type)]
 #[serde(rename_all = "camelCase")]

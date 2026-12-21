@@ -7,7 +7,7 @@ use crate::domain::layout::{
     SlotKind, TaskbarEdge,
 };
 use crate::domain::quota_status::{
-    provider_quota_severity, quota_severity_for_percent, QuotaSeverity,
+    format_strip_tooltip, provider_quota_severity, quota_severity_for_percent, QuotaSeverity,
 };
 use crate::io::provider_logos::{
     ANTIGRAVITY_POLYS, CLAUDE_POLYS, CODEX_POLYS, CURSOR_POLYS, GEMINI_POLYS, OLLAMA_POLYS,
@@ -49,15 +49,20 @@ use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_R
 #[cfg(windows)]
 use windows::Win32::System::Threading::GetCurrentThreadId;
 #[cfg(windows)]
+use windows::Win32::UI::Controls::{
+    TOOLTIPS_CLASSW, TTF_IDISHWND, TTF_SUBCLASS, TTM_ADDTOOLW, TTM_SETMAXTIPWIDTH,
+    TTM_UPDATETIPTEXTW, TTS_ALWAYSTIP, TTS_NOPREFIX, TTTOOLINFOW,
+};
+#[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowExW, GetCursorPos,
     GetMessageW, GetParent, GetWindowRect, IsWindow, IsWindowVisible, KillTimer, LoadCursorW,
-    PostMessageW, PostThreadMessageW, RegisterClassExW, RegisterWindowMessageW, SetParent,
-    SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage, UnregisterClassW,
-    UpdateLayeredWindow, GWL_STYLE, HWND_TOP, IDC_HAND, MSG, SWP_FRAMECHANGED, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, ULW_ALPHA, WM_APP, WM_LBUTTONUP,
-    WM_TIMER, WNDCLASSEXW, WS_CHILD, WS_CLIPSIBLINGS, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE,
+    PostMessageW, PostThreadMessageW, RegisterClassExW, RegisterWindowMessageW, SendMessageW,
+    SetParent, SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage,
+    UnregisterClassW, UpdateLayeredWindow, GWL_STYLE, HWND_TOP, IDC_HAND, MSG, SWP_FRAMECHANGED,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, ULW_ALPHA,
+    WM_APP, WM_LBUTTONUP, WM_TIMER, WNDCLASSEXW, WS_CHILD, WS_CLIPSIBLINGS, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_VISIBLE,
 };
 
 const WM_APP_RENDER: u32 = WM_APP + 1;
@@ -140,6 +145,7 @@ fn has_animated_slot(providers: &[ProviderSnapshot]) -> bool {
 }
 
 static STRIP_HWND: AtomicIsize = AtomicIsize::new(0);
+static TOOLTIP_HWND: AtomicIsize = AtomicIsize::new(0);
 static ATTACHED_TRAY_HWND: AtomicIsize = AtomicIsize::new(0);
 static STRIP_THREAD_ID: AtomicU32 = AtomicU32::new(0);
 static WM_TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
@@ -150,7 +156,95 @@ static ANIM_PHASE: AtomicU32 = AtomicU32::new(0);
 static LATEST_PAYLOAD: Mutex<Option<Arc<StripPayload>>> = Mutex::new(None);
 static LAST_RENDER_STATE: Mutex<Option<StripRenderKey>> = Mutex::new(None);
 static LAST_STRIP_RECT: Mutex<Option<PixelRect>> = Mutex::new(None);
+static LAST_TOOLTIP_TEXT: Mutex<Option<String>> = Mutex::new(None);
 static CALLBACKS: Mutex<Option<StripCallbacks>> = Mutex::new(None);
+
+#[cfg(windows)]
+unsafe fn update_strip_tooltip(strip_hwnd: HWND, payload: &StripPayload) {
+    let tip_raw = TOOLTIP_HWND.load(Ordering::Acquire);
+    if tip_raw == 0 {
+        return;
+    }
+    let tip_hwnd = HWND(tip_raw as *mut c_void);
+    if !IsWindow(Some(tip_hwnd)).as_bool() {
+        return;
+    }
+    let now_secs = chrono::Utc::now().timestamp();
+    let text = format_strip_tooltip(
+        &payload.snapshot.providers,
+        &payload.snapshot.locale,
+        now_secs,
+    );
+    {
+        let mut last = LAST_TOOLTIP_TEXT.lock().unwrap_or_else(|e| e.into_inner());
+        if last.as_deref() == Some(text.as_str()) {
+            return;
+        }
+        *last = Some(text.clone());
+    }
+    let mut wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+    let ti = TTTOOLINFOW {
+        cbSize: std::mem::size_of::<TTTOOLINFOW>() as u32,
+        uFlags: TTF_IDISHWND | TTF_SUBCLASS,
+        hwnd: strip_hwnd,
+        uId: strip_hwnd.0 as usize,
+        lpszText: windows::core::PWSTR(wide.as_mut_ptr()),
+        ..Default::default()
+    };
+    let _ = SendMessageW(
+        tip_hwnd,
+        TTM_UPDATETIPTEXTW,
+        Some(WPARAM(0)),
+        Some(LPARAM(&ti as *const _ as isize)),
+    );
+}
+
+#[cfg(windows)]
+unsafe fn create_strip_tooltip(strip_hwnd: HWND, hinstance: windows::Win32::Foundation::HINSTANCE) {
+    let Ok(tip_hwnd) = CreateWindowExW(
+        WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+        TOOLTIPS_CLASSW,
+        PCWSTR::null(),
+        WS_POPUP
+            | windows::Win32::UI::WindowsAndMessaging::WINDOW_STYLE(TTS_ALWAYSTIP | TTS_NOPREFIX),
+        0,
+        0,
+        0,
+        0,
+        Some(strip_hwnd),
+        None,
+        Some(hinstance),
+        None,
+    ) else {
+        return;
+    };
+    let _ = SendMessageW(
+        tip_hwnd,
+        TTM_SETMAXTIPWIDTH,
+        Some(WPARAM(0)),
+        Some(LPARAM(420)),
+    );
+    let mut init_text: Vec<u16> = "QuotaPulse"
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let ti = TTTOOLINFOW {
+        cbSize: std::mem::size_of::<TTTOOLINFOW>() as u32,
+        uFlags: TTF_IDISHWND | TTF_SUBCLASS,
+        hwnd: strip_hwnd,
+        uId: strip_hwnd.0 as usize,
+        lpszText: windows::core::PWSTR(init_text.as_mut_ptr()),
+        ..Default::default()
+    };
+    let _ = SendMessageW(
+        tip_hwnd,
+        TTM_ADDTOOLW,
+        Some(WPARAM(0)),
+        Some(LPARAM(&ti as *const _ as isize)),
+    );
+    TOOLTIP_HWND.store(tip_hwnd.0 as isize, Ordering::Release);
+    *LAST_TOOLTIP_TEXT.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
 
 #[cfg(windows)]
 pub fn is_cursor_over_strip() -> bool {
@@ -1131,6 +1225,7 @@ unsafe extern "system" fn strip_wnd_proc(
         }
         WM_APP_RENDER => {
             if let Some(payload) = clone_latest_payload() {
+                update_strip_tooltip(hwnd, &payload);
                 render_layered_strip(hwnd, &payload, false);
             }
             LRESULT(0)
@@ -1156,6 +1251,13 @@ unsafe extern "system" fn taskbar_watch_wnd_proc(
 
 #[cfg(windows)]
 unsafe fn destroy_existing_strip() {
+    let tip_raw = TOOLTIP_HWND.swap(0, Ordering::AcqRel);
+    if tip_raw != 0 {
+        let tip = HWND(tip_raw as *mut c_void);
+        if IsWindow(Some(tip)).as_bool() {
+            let _ = DestroyWindow(tip);
+        }
+    }
     let prev_raw = STRIP_HWND.swap(0, Ordering::AcqRel);
     if prev_raw != 0 {
         let prev = HWND(prev_raw as *mut c_void);
@@ -1168,6 +1270,7 @@ unsafe fn destroy_existing_strip() {
     ANIM_ACTIVE.store(false, Ordering::Release);
     *LAST_RENDER_STATE.lock().unwrap_or_else(|e| e.into_inner()) = None;
     *LAST_STRIP_RECT.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    *LAST_TOOLTIP_TEXT.lock().unwrap_or_else(|e| e.into_inner()) = None;
     release_cached_surface();
 }
 
@@ -1237,6 +1340,7 @@ unsafe fn create_and_attach_strip(
     ATTACHED_TRAY_HWND.store(tray_hwnd.0 as isize, Ordering::Release);
     LAST_BRIDGE_PRESENT.store(has_xaml_content_bridge(tray_hwnd), Ordering::Release);
     STRIP_HWND.store(hwnd.0 as isize, Ordering::Release);
+    create_strip_tooltip(hwnd, hinstance);
     let _ = PostMessageW(Some(hwnd), WM_APP_RENDER, WPARAM(0), LPARAM(0));
     Some(hwnd)
 }

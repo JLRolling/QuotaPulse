@@ -24,11 +24,11 @@ use crate::config::settings::{app_data_dir, load_settings_from};
 use crate::ipc::commands::{
     check_for_updates, focus_provider, get_snapshot, get_theme_tokens, hide_flyout, install_update,
     refresh_now, refresh_snapshot_internal, reposition_flyout, set_auto_update, set_autostart,
-    set_claude_hooks, set_flyout_settings_open, set_taskbar_placement, toggle_flyout,
-    toggle_flyout_internal,
+    set_claude_hooks, set_flyout_settings_open, set_provider_visible, set_taskbar_placement,
+    toggle_flyout, toggle_flyout_internal,
 };
 use crate::models::app_state::{AppSnapshot, SharedState};
-use crate::models::provider::ProviderId;
+use crate::models::provider::{ProviderId, ProviderMeta};
 use crate::models::theme::ThemeTokens;
 
 /// Builds the `tauri-specta` command and event registry.
@@ -46,6 +46,7 @@ pub fn build_specta_registry() -> Builder<tauri::Wry> {
             set_claude_hooks,
             set_taskbar_placement,
             set_auto_update,
+            set_provider_visible,
             check_for_updates,
             install_update,
         ])
@@ -89,13 +90,29 @@ pub fn run() {
     let seed_providers = app_data_dir()
         .map(|d| io::providers::collect_cached_seed(&seed_detected, &d.join("events")))
         .unwrap_or_default();
+    let seed_meta: Vec<ProviderMeta> = seed_providers
+        .iter()
+        .map(|p| ProviderMeta {
+            id: p.id,
+            name: p.name.clone(),
+        })
+        .collect();
+    let visible_seed = domain::quota_status::filter_visible_providers(
+        seed_providers.clone(),
+        &initial_settings.hidden_providers,
+    );
     let initial_theme = io::platform::read_theme_tokens();
     let initial_theme_setup = initial_theme.clone();
     {
+        let mut all_guard = shared_state.all_providers.blocking_write();
+        *all_guard = seed_providers;
+    }
+    {
         let mut guard = shared_state.inner.blocking_write();
         guard.app_version = env!("CARGO_PKG_VERSION").to_string();
-        guard.detected_count = seed_providers.len() as u32;
-        guard.providers = seed_providers;
+        guard.detected_count = seed_meta.len() as u32;
+        guard.detected_providers = seed_meta;
+        guard.providers = visible_seed;
         guard.settings = initial_settings;
         guard.theme = initial_theme;
         guard.locale = initial_locale.clone();

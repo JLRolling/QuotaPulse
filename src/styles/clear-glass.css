@@ -252,8 +252,41 @@ body.is-hidden *::after {
     min-height: 0;
     overflow-y: auto;
     overflow-x: hidden;
-    scrollbar-width: thin;
-    scrollbar-color: color-mix(in srgb, var(--qp-text) 18%, transparent) transparent;
+}
+
+.flyout-scroll::-webkit-scrollbar {
+    width: 5px;
+}
+
+.flyout-scroll::-webkit-scrollbar-track {
+    background: transparent;
+}
+
+.flyout-scroll::-webkit-scrollbar-thumb {
+    background: color-mix(in srgb, var(--qp-text) 16%, transparent);
+    border-radius: 999px;
+}
+
+.flyout-scroll:hover::-webkit-scrollbar-thumb {
+    background: color-mix(in srgb, var(--qp-text) 28%, transparent);
+}
+
+.flyout-scroll::-webkit-scrollbar-button {
+    display: none;
+    width: 0;
+    height: 0;
+}
+
+.flyout-scroll.has-scroll-top:not(.has-scroll-bottom) {
+    mask-image: linear-gradient(to bottom, transparent, black 10px, black 100%);
+}
+
+.flyout-scroll.has-scroll-bottom:not(.has-scroll-top) {
+    mask-image: linear-gradient(to bottom, black 0%, black calc(100% - 14px), transparent);
+}
+
+.flyout-scroll.has-scroll-top.has-scroll-bottom {
+    mask-image: linear-gradient(to bottom, transparent, black 10px, black calc(100% - 14px), transparent);
 }
 
 .flyout-header {
@@ -348,8 +381,8 @@ body.is-hidden *::after {
 .settings {
     display: flex;
     flex-direction: column;
-    gap: 8px;
-    padding: 10px 16px;
+    gap: 5px;
+    padding: 8px 16px 10px;
     border-bottom: 1px solid var(--qp-border);
     transform: translateY(-6px);
     transition: transform 220ms cubic-bezier(0.16, 1, 0.3, 1);
@@ -359,12 +392,29 @@ body.is-hidden *::after {
     transform: translateY(0);
 }
 
+.settings-group-label {
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    color: var(--qp-muted);
+    opacity: 0.78;
+    margin-top: 1px;
+}
+
+.settings-group-label:not(:first-child) {
+    margin-top: 4px;
+    padding-top: 5px;
+    border-top: 1px solid color-mix(in srgb, var(--qp-border) 55%, transparent);
+}
+
 .setting {
     display: flex;
     align-items: center;
-    gap: 8px;
+    justify-content: space-between;
+    gap: 10px;
     border-radius: 6px;
-    padding: 5px 8px;
+    padding: 2.5px 8px;
     margin-left: -8px;
     margin-right: -8px;
     cursor: pointer;
@@ -375,11 +425,124 @@ body.is-hidden *::after {
     background: color-mix(in srgb, var(--qp-accent) 8%, color-mix(in srgb, var(--qp-text) 5%, transparent));
 }
 
-.setting input {
-    width: 14px;
-    height: 14px;
+.setting-label {
+    min-width: 0;
+    font-size: 12.5px;
+}
+
+.toggle-control {
+    position: relative;
+    display: inline-flex;
+    flex: 0 0 auto;
+    width: 32px;
+    height: 18px;
+}
+
+.toggle-input {
+    position: absolute;
+    inset: 0;
+    opacity: 0;
     margin: 0;
-    accent-color: var(--qp-accent);
+    cursor: pointer;
+}
+
+.toggle-track {
+    position: relative;
+    width: 32px;
+    height: 18px;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--qp-text) 14%, transparent);
+    border: 1px solid var(--qp-border);
+    transition: background-color 160ms ease, border-color 160ms ease;
+}
+
+.toggle-thumb {
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 12px;
+    height: 12px;
+    border-radius: 50%;
+    background: var(--qp-text);
+    opacity: 0.78;
+    transform: translateX(0);
+    transition: transform 160ms cubic-bezier(0.16, 1, 0.3, 1), opacity 160ms ease;
+}
+
+.toggle-input:checked + .toggle-track {
+    background: color-mix(in srgb, var(--qp-accent) 85%, transparent);
+    border-color: var(--qp-accent);
+}
+
+.toggle-input:checked + .toggle-track .toggle-thumb {
+    transform: translateX(14px);
+    opacity: 1;
+    background: #0b1118;
+}
+
+.toggle-input:focus-visible + .toggle-track {
+    outline: 1px solid var(--qp-accent);
+    outline-offset: 2px;
+}
+
+.toggle-input:disabled + .toggle-track {
+    opacity: 0.5;
+}
+
+.provider-visibility-row {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    margin-top: 4px;
+    padding-top: 5px;
+    border-top: 1px solid color-mix(in srgb, var(--qp-border) 55%, transparent);
+}
+
+.provider-chip-group {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+}
+
+.provider-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 2.5px 6.5px;
+    border-radius: 6px;
+    border: 1px solid var(--qp-border);
+    background: color-mix(in srgb, var(--qp-text) 4%, transparent);
+    color: var(--qp-muted);
+    font-size: 10.5px;
+    cursor: pointer;
+    transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.provider-chip:hover:not(:disabled) {
+    color: var(--qp-text);
+    background: color-mix(in srgb, var(--qp-text) 8%, transparent);
+}
+
+.provider-chip.is-active {
+    color: var(--qp-text);
+    background: color-mix(in srgb, var(--qp-accent) 18%, transparent);
+    border-color: color-mix(in srgb, var(--qp-accent) 42%, transparent);
+}
+
+.provider-chip:focus-visible {
+    outline: 1px solid var(--qp-accent);
+    outline-offset: 1px;
+}
+
+.provider-chip-icon {
+    display: inline-flex;
+    width: 12px;
+    height: 12px;
+}
+
+.provider-chip-icon svg {
+    width: 12px;
+    height: 12px;
 }
 
 .provider {
@@ -654,6 +817,10 @@ body.is-hidden *::after {
     .bar-fill,
     .refresh-button,
     .placement-btn,
+    .provider-chip,
+    .provider-action-hint,
+    .toggle-track,
+    .toggle-thumb,
     .check-updates-btn,
     .update-install-btn,
     .footer-refresh-btn,
@@ -668,8 +835,73 @@ body.is-hidden *::after {
     }
 }
 
-.provider:last-of-type {
+.provider:last-child {
     border-bottom: 0;
+}
+
+.provider-activity-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    border-bottom: 1px solid color-mix(in srgb, var(--qp-border) 65%, transparent);
+}
+
+.provider-activity-grid:last-child {
+    border-bottom: 0;
+}
+
+.provider-activity-grid .provider.is-compact {
+    border-bottom: 0;
+    padding: 8px 12px;
+}
+
+.provider-activity-grid .provider.is-compact .provider-head {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 2px;
+}
+
+.provider-activity-grid .provider.is-compact .provider-badges {
+    padding-left: 24px;
+    gap: 4px;
+}
+
+.provider-activity-grid .provider.is-compact .provider-action-hint {
+    position: absolute;
+    top: 8px;
+    right: 10px;
+}
+
+.provider-activity-grid .provider.is-compact + .provider.is-compact {
+    border-left: 1px solid color-mix(in srgb, var(--qp-border) 65%, transparent);
+}
+
+.provider-activity-grid .provider-name {
+    font-size: 12.5px;
+}
+
+.provider-activity-grid .status {
+    font-size: 11px;
+}
+
+.provider-action-hint {
+    display: inline-flex;
+    width: 12px;
+    height: 12px;
+    color: var(--qp-muted);
+    opacity: 0;
+    transform: translate(-2px, 2px);
+    transition: opacity 150ms ease, transform 160ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.provider-action-hint svg {
+    width: 12px;
+    height: 12px;
+}
+
+.provider:hover .provider-action-hint,
+.provider:focus-visible .provider-action-hint {
+    opacity: 0.85;
+    transform: translate(0, 0);
 }
 
 .provider-head {
@@ -805,13 +1037,32 @@ body.is-hidden *::after {
 .quota-reset {
     text-align: right;
     white-space: nowrap;
+    font-variant-numeric: tabular-nums;
 }
 
 .flat-bar {
+    position: relative;
     height: 3px;
     background: var(--qp-track);
     border-radius: 1.5px;
+    overflow: visible;
+}
+
+.flat-bar .bar-fill {
+    border-radius: 1.5px;
     overflow: hidden;
+}
+
+.pace-marker {
+    position: absolute;
+    top: -2px;
+    bottom: -2px;
+    width: 1.5px;
+    margin-left: -0.75px;
+    border-radius: 1px;
+    background: color-mix(in srgb, var(--qp-text) 62%, transparent);
+    pointer-events: auto;
+    z-index: 2;
 }
 
 .flat-bar.bar-short {
@@ -839,7 +1090,11 @@ body.is-hidden *::after {
 }
 
 .provider-exhausted {
-    background: color-mix(in srgb, var(--qp-danger) 6%, transparent);
+    background: linear-gradient(
+        90deg,
+        color-mix(in srgb, var(--qp-danger) 10%, transparent),
+        transparent 58%
+    );
 }
 
 .provider-exhausted::before {

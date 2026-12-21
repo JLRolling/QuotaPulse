@@ -2,8 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import { clampPercent, formatPercent } from "../src/dom.ts";
-import { formatAge, formatWindowReset, getDictionary, resolveLocale } from "../src/i18n.ts";
-import { providerQuotaSeverity, quotaSeverity } from "../src/quotaStatus.ts";
+import { formatAge, formatResetClockTime, formatWindowReset, getDictionary, resolveLocale } from "../src/i18n.ts";
+import { computeWindowPacePercent, providerQuotaSeverity, quotaSeverity } from "../src/quotaStatus.ts";
 
 test("clampPercent bounds numbers to 0..100 and rejects NaN/nullish", () => {
     assert.equal(clampPercent(null), null);
@@ -133,4 +133,24 @@ test("formatAge returns waitingForData for null/zero/invalid timestamps", () => 
     assert.equal(formatAge(now - 2_000, t, now), t.justNow);
     assert.equal(formatAge(now - 12_000, t, now), t.updatedSeconds(12));
     assert.equal(formatAge(now - 125_000, t, now), t.updatedMinutes(2));
+});
+
+test("computeWindowPacePercent computes elapsed ratio for 5h and 7d windows", () => {
+    const now = 1_700_000_000;
+    assert.equal(computeWindowPacePercent({ kind: "short", resetsAtUnix: null }, now), null);
+    assert.equal(computeWindowPacePercent({ kind: "short", resetsAtUnix: now - 10 }, now), null);
+    assert.equal(computeWindowPacePercent({ kind: "short", resetsAtUnix: now + 9_000 }, now), 50);
+    assert.equal(computeWindowPacePercent({ kind: "short", resetsAtUnix: now + 20_000 }, now), null);
+    assert.equal(
+        computeWindowPacePercent({ kind: "weekly", resetsAtUnix: now + 3.5 * 86_400 }, now),
+        50,
+    );
+});
+
+test("formatResetClockTime returns HH:MM for near resets and null for expired", () => {
+    const now = 1_700_000_000;
+    assert.equal(formatResetClockTime(null, "pl", now), null);
+    assert.equal(formatResetClockTime(now - 5, "pl", now), null);
+    const clock = formatResetClockTime(now + 3600, "pl", now);
+    assert.ok(clock && /^\d{2}:\d{2}$/.test(clock));
 });
