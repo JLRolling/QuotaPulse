@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import { clampPercent, formatPercent } from "../src/dom.ts";
-import { formatWindowReset, getDictionary, resolveLocale } from "../src/i18n.ts";
+import { formatAge, formatWindowReset, getDictionary, resolveLocale } from "../src/i18n.ts";
 import { providerQuotaSeverity, quotaSeverity } from "../src/quotaStatus.ts";
 
 test("clampPercent bounds numbers to 0..100 and rejects NaN/nullish", () => {
@@ -120,4 +120,17 @@ test("quotaSeverity and providerQuotaSeverity detect 80% warning and 100% exhaus
         }),
         "normal",
     );
+});
+
+test("formatAge returns waitingForData for null/zero/invalid timestamps", () => {
+    const { t } = getDictionary("en");
+    const now = 1_700_000_000_000;
+    assert.equal(formatAge(null, t, now), t.waitingForData);
+    assert.equal(formatAge(undefined, t, now), t.waitingForData);
+    assert.equal(formatAge(0, t, now), t.waitingForData);
+    assert.equal(formatAge(-100, t, now), t.waitingForData);
+    assert.equal(formatAge(Number.NaN, t, now), t.waitingForData);
+    assert.equal(formatAge(now - 2_000, t, now), t.justNow);
+    assert.equal(formatAge(now - 12_000, t, now), t.updatedSeconds(12));
+    assert.equal(formatAge(now - 125_000, t, now), t.updatedMinutes(2));
 });

@@ -28,6 +28,8 @@ export function applySnapshot(root: HTMLElement, snapshot: AppSnapshot_Serialize
     flyoutState.previousAttention = nextMap;
     if (announcements.length > 0) {
         flyoutState.liveAnnouncement = announcements.join(". ");
+    } else if (!snapshot.providers.some((p) => p.attention === "needsInput")) {
+        flyoutState.liveAnnouncement = "";
     }
     flyoutState.current = snapshot;
     renderFlyout(root);
@@ -52,6 +54,16 @@ export function renderFlyout(root: HTMLElement): void {
         }
     }
 
+    const existingScroll = existing.get("scroll");
+    const existingScrollChildren = new Map<string, HTMLElement>();
+    if (existingScroll) {
+        for (const child of Array.from(existingScroll.children)) {
+            if (child instanceof HTMLElement && child.dataset.sectionKey) {
+                existingScrollChildren.set(child.dataset.sectionKey, child);
+            }
+        }
+    }
+
     const onRender = (): void => renderFlyout(root);
     const onApplySnapshot = (next: AppSnapshot_Serialize): void => applySnapshot(root, next);
 
@@ -64,12 +76,12 @@ export function renderFlyout(root: HTMLElement): void {
         setTextIfChanged(liveRegion, flyoutState.liveAnnouncement);
     }
 
-    const children: HTMLElement[] = [
-        liveRegion,
-        syncHeaderSection(existing.get("header"), snapshot, t, onRender),
-    ];
+    const scrollContainer = existingScroll ?? h("div", "flyout-scroll");
+    scrollContainer.dataset.sectionKey = "scroll";
+
+    const scrollChildren: HTMLElement[] = [];
     if (flyoutState.errorBanner) {
-        let alertBox = existing.get("alert");
+        let alertBox = existingScrollChildren.get("alert");
         if (!alertBox) {
             alertBox = h("div", "inline-alert", flyoutState.errorBanner);
             alertBox.dataset.sectionKey = "alert";
@@ -77,17 +89,23 @@ export function renderFlyout(root: HTMLElement): void {
         } else {
             setTextIfChanged(alertBox, flyoutState.errorBanner);
         }
-        children.push(alertBox);
+        scrollChildren.push(alertBox);
     }
     if (flyoutState.settingsOpen) {
-        children.push(
-            syncSettingsPanel(existing.get("settings"), snapshot, t, onApplySnapshot, onRender),
+        scrollChildren.push(
+            syncSettingsPanel(
+                existingScrollChildren.get("settings"),
+                snapshot,
+                t,
+                onApplySnapshot,
+                onRender,
+            ),
         );
     }
     if (snapshot.updateAvailable) {
-        children.push(
+        scrollChildren.push(
             syncUpdateBannerSection(
-                existing.get("updateBanner"),
+                existingScrollChildren.get("updateBanner"),
                 snapshot.updateAvailable,
                 t,
                 onRender,
@@ -95,19 +113,35 @@ export function renderFlyout(root: HTMLElement): void {
         );
     }
     if (snapshot.providers.length === 0) {
-        children.push(
-            syncEmptyStateSection(existing.get("emptyState"), t, onApplySnapshot, onRender),
+        scrollChildren.push(
+            syncEmptyStateSection(
+                existingScrollChildren.get("emptyState"),
+                t,
+                onApplySnapshot,
+                onRender,
+            ),
         );
     } else {
         for (const p of snapshot.providers) {
-            children.push(
-                syncProviderSection(existing.get(`provider:${p.id}`), p, locale, t, onRender),
+            scrollChildren.push(
+                syncProviderSection(
+                    existingScrollChildren.get(`provider:${p.id}`),
+                    p,
+                    locale,
+                    t,
+                    onRender,
+                ),
             );
         }
     }
-    children.push(
+    reconcileChildren(scrollContainer, scrollChildren);
+
+    const children: HTMLElement[] = [
+        liveRegion,
+        syncHeaderSection(existing.get("header"), snapshot, t, onRender),
+        scrollContainer,
         syncFooterSection(existing.get("footer"), snapshot, t, onApplySnapshot, onRender),
-    );
+    ];
 
     reconcileChildren(root, children);
 }

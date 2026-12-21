@@ -26,7 +26,7 @@ use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, SIZE, W
 use windows::Win32::Graphics::Gdi::{
     CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, GdiFlush, GetDC, ReleaseDC,
     SelectObject, AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION,
-    DIB_RGB_COLORS,
+    DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ,
 };
 #[cfg(windows)]
 use windows::Win32::Graphics::GdiPlus::{
@@ -50,14 +50,14 @@ use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_R
 use windows::Win32::System::Threading::GetCurrentThreadId;
 #[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowExW, GetMessageW,
-    GetParent, IsWindow, IsWindowVisible, KillTimer, LoadCursorW, PostMessageW, PostThreadMessageW,
-    RegisterClassExW, RegisterWindowMessageW, SetParent, SetTimer, SetWindowLongPtrW, SetWindowPos,
-    ShowWindow, TranslateMessage, UnregisterClassW, UpdateLayeredWindow, GWL_STYLE, HWND_TOP,
-    IDC_HAND, MSG, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-    SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE, ULW_ALPHA, WM_APP, WM_LBUTTONUP, WM_TIMER,
-    WNDCLASSEXW, WS_CHILD, WS_CLIPSIBLINGS, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_POPUP, WS_VISIBLE,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowExW, GetCursorPos,
+    GetMessageW, GetParent, GetWindowRect, IsWindow, IsWindowVisible, KillTimer, LoadCursorW,
+    PostMessageW, PostThreadMessageW, RegisterClassExW, RegisterWindowMessageW, SetParent,
+    SetTimer, SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage, UnregisterClassW,
+    UpdateLayeredWindow, GWL_STYLE, HWND_TOP, IDC_HAND, MSG, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_HIDE, ULW_ALPHA, WM_APP, WM_LBUTTONUP,
+    WM_TIMER, WNDCLASSEXW, WS_CHILD, WS_CLIPSIBLINGS, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE,
 };
 
 const WM_APP_RENDER: u32 = WM_APP + 1;
@@ -82,6 +82,63 @@ pub struct StripCallbacks {
     pub on_click: Box<dyn Fn() + Send + Sync>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct StripProviderKey {
+    id: ProviderId,
+    display_mode: DisplayMode,
+    attention: AgentAttentionState,
+    primary_tenths: Option<i32>,
+    weekly_tenths: Option<i32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct StripRenderKey {
+    providers: Vec<StripProviderKey>,
+    accent_hex: String,
+    is_dark: bool,
+    rect: PixelRect,
+    fullscreen: bool,
+    taskbar_is_dark: bool,
+}
+
+impl StripRenderKey {
+    fn from_payload(payload: &StripPayload, taskbar_is_dark: bool) -> Self {
+        let round_tenths = |v: Option<f64>| v.map(|x| (x.clamp(0.0, 100.0) * 10.0).round() as i32);
+        Self {
+            providers: payload
+                .snapshot
+                .providers
+                .iter()
+                .map(|p| StripProviderKey {
+                    id: p.id,
+                    display_mode: p.display_mode,
+                    attention: p.attention,
+                    primary_tenths: round_tenths(p.primary_percent),
+                    weekly_tenths: round_tenths(p.weekly_percent),
+                })
+                .collect(),
+            accent_hex: payload.snapshot.theme.accent_hex.clone(),
+            is_dark: payload.snapshot.theme.is_dark,
+            rect: payload.rect,
+            fullscreen: payload.fullscreen,
+            taskbar_is_dark,
+        }
+    }
+}
+
+fn has_animated_slot(providers: &[ProviderSnapshot]) -> bool {
+    providers.iter().any(|p| {
+        if p.attention == AgentAttentionState::Working {
+            return true;
+        }
+        if p.display_mode != DisplayMode::Quota {
+            return false;
+        }
+        provider_quota_severity(p) == QuotaSeverity::Exhausted
+            || quota_severity_for_percent(p.primary_percent) == QuotaSeverity::Warning
+    })
+}
+
 static STRIP_HWND: AtomicIsize = AtomicIsize::new(0);
 static ATTACHED_TRAY_HWND: AtomicIsize = AtomicIsize::new(0);
 static STRIP_THREAD_ID: AtomicU32 = AtomicU32::new(0);
@@ -91,8 +148,29 @@ static LAST_RECREATE_EPOCH_MS: std::sync::atomic::AtomicI64 = std::sync::atomic:
 static ANIM_ACTIVE: AtomicBool = AtomicBool::new(false);
 static ANIM_PHASE: AtomicU32 = AtomicU32::new(0);
 static LATEST_PAYLOAD: Mutex<Option<Arc<StripPayload>>> = Mutex::new(None);
-static LAST_RENDER_STATE: Mutex<Option<(AppSnapshot, PixelRect, bool, bool)>> = Mutex::new(None);
+static LAST_RENDER_STATE: Mutex<Option<StripRenderKey>> = Mutex::new(None);
+static LAST_STRIP_RECT: Mutex<Option<PixelRect>> = Mutex::new(None);
 static CALLBACKS: Mutex<Option<StripCallbacks>> = Mutex::new(None);
+
+#[cfg(windows)]
+pub fn is_cursor_over_strip() -> bool {
+    let raw = STRIP_HWND.load(Ordering::Acquire);
+    if raw == 0 {
+        return false;
+    }
+    let hwnd = HWND(raw as *mut c_void);
+    unsafe {
+        if !IsWindow(Some(hwnd)).as_bool() || !IsWindowVisible(hwnd).as_bool() {
+            return false;
+        }
+        let mut pt = POINT::default();
+        let mut rect = windows::Win32::Foundation::RECT::default();
+        if GetCursorPos(&mut pt).is_err() || GetWindowRect(hwnd, &mut rect).is_err() {
+            return false;
+        }
+        pt.x >= rect.left && pt.x < rect.right && pt.y >= rect.top && pt.y < rect.bottom
+    }
+}
 
 #[cfg(windows)]
 fn parse_hex_rgb(hex: &str) -> (u8, u8, u8) {
@@ -186,9 +264,57 @@ struct CachedStripText {
 }
 
 #[cfg(windows)]
+struct CachedStripSurface {
+    width: i32,
+    height: i32,
+    mem_dc: HDC,
+    hbmp: HBITMAP,
+    old_bmp: HGDIOBJ,
+    gp_bmp: *mut GpBitmap,
+    gp_graphics: *mut GpGraphics,
+}
+
+#[cfg(windows)]
+impl CachedStripSurface {
+    unsafe fn drop_resources(&mut self) {
+        if !self.gp_graphics.is_null() {
+            let _ = GdipDeleteGraphics(self.gp_graphics);
+            self.gp_graphics = std::ptr::null_mut();
+        }
+        if !self.gp_bmp.is_null() {
+            let _ = GdipDisposeImage(self.gp_bmp.cast::<GpImage>());
+            self.gp_bmp = std::ptr::null_mut();
+        }
+        if !self.mem_dc.is_invalid() {
+            if !self.old_bmp.is_invalid() {
+                SelectObject(self.mem_dc, self.old_bmp);
+                self.old_bmp = HGDIOBJ::default();
+            }
+            if !self.hbmp.is_invalid() {
+                let _ = DeleteObject(self.hbmp.into());
+                self.hbmp = HBITMAP::default();
+            }
+            let _ = DeleteDC(self.mem_dc);
+            self.mem_dc = HDC::default();
+        }
+    }
+}
+
+#[cfg(windows)]
 std::thread_local! {
     static STRIP_TEXT_CACHE: std::cell::RefCell<Option<CachedStripText>> =
         const { std::cell::RefCell::new(None) };
+    static STRIP_SURFACE_CACHE: std::cell::RefCell<Option<CachedStripSurface>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(windows)]
+unsafe fn release_cached_surface() {
+    STRIP_SURFACE_CACHE.with(|cell| {
+        if let Some(mut surface) = cell.borrow_mut().take() {
+            surface.drop_resources();
+        }
+    });
 }
 
 #[cfg(windows)]
@@ -685,10 +811,7 @@ unsafe fn render_layered_strip(hwnd: HWND, payload: &StripPayload, anim_tick: bo
         return;
     }
 
-    let any_animated = payload.snapshot.providers.iter().any(|p| {
-        p.attention == AgentAttentionState::Working
-            || provider_quota_severity(p) != QuotaSeverity::Normal
-    });
+    let any_animated = has_animated_slot(&payload.snapshot.providers);
     if any_animated && !ANIM_ACTIVE.swap(true, Ordering::AcqRel) {
         let _ = SetTimer(Some(hwnd), ANIM_TIMER_ID, ANIM_FRAME_MS, None);
     } else if !any_animated && ANIM_ACTIVE.swap(false, Ordering::AcqRel) {
@@ -701,12 +824,7 @@ unsafe fn render_layered_strip(hwnd: HWND, payload: &StripPayload, anim_tick: bo
     let taskbar_is_dark = read_taskbar_is_dark(payload.snapshot.theme.is_dark);
     let pending_cache_key = if !anim_tick && !any_animated {
         let last_guard = LAST_RENDER_STATE.lock().unwrap_or_else(|e| e.into_inner());
-        let next_key = (
-            payload.snapshot.clone(),
-            payload.rect,
-            payload.fullscreen,
-            taskbar_is_dark,
-        );
+        let next_key = StripRenderKey::from_payload(payload, taskbar_is_dark);
         if should_skip_render(last_guard.as_ref(), &next_key, anim_tick, any_animated) {
             return;
         }
@@ -720,220 +838,263 @@ unsafe fn render_layered_strip(hwnd: HWND, payload: &StripPayload, anim_tick: bo
     let s = payload.scale.max(0.5) as f32;
     let phase = (ANIM_PHASE.load(Ordering::Relaxed) % ANIM_STEPS) as f32 / (ANIM_STEPS as f32);
 
-    let _ = SetWindowPos(
-        hwnd,
-        Some(HWND_TOP),
-        payload.rect.x,
-        payload.rect.y,
-        w,
-        h,
-        SWP_NOACTIVATE | SWP_SHOWWINDOW,
-    );
-
-    let screen_dc = GetDC(None);
-    let mem_dc = CreateCompatibleDC(Some(screen_dc));
-    if mem_dc.is_invalid() {
-        ReleaseDC(None, screen_dc);
-        return;
+    let rect_changed = {
+        let mut guard = LAST_STRIP_RECT.lock().unwrap_or_else(|e| e.into_inner());
+        if *guard == Some(payload.rect) {
+            false
+        } else {
+            *guard = Some(payload.rect);
+            true
+        }
+    };
+    if rect_changed || !IsWindowVisible(hwnd).as_bool() {
+        let _ = SetWindowPos(
+            hwnd,
+            Some(HWND_TOP),
+            payload.rect.x,
+            payload.rect.y,
+            w,
+            h,
+            SWP_NOACTIVATE | SWP_SHOWWINDOW,
+        );
     }
 
-    let bmi = BITMAPINFO {
-        bmiHeader: BITMAPINFOHEADER {
-            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-            biWidth: w,
-            biHeight: -h,
-            biPlanes: 1,
-            biBitCount: 32,
-            biCompression: BI_RGB.0,
-            ..Default::default()
-        },
-        ..Default::default()
-    };
-
-    let mut bits: *mut c_void = std::ptr::null_mut();
-    let Ok(hbmp) = CreateDIBSection(Some(mem_dc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0) else {
-        let _ = DeleteDC(mem_dc);
-        ReleaseDC(None, screen_dc);
-        return;
-    };
-    let old_bmp = SelectObject(mem_dc, hbmp.into());
-
-    let mut gp_bmp: *mut GpBitmap = std::ptr::null_mut();
-    if GdipCreateBitmapFromScan0(
-        w,
-        h,
-        w * 4,
-        PIXEL_FORMAT_32BPP_PARGB,
-        Some(bits.cast::<u8>()),
-        &mut gp_bmp,
-    )
-    .0 == 0
-        && !gp_bmp.is_null()
-    {
-        let mut g: *mut GpGraphics = std::ptr::null_mut();
-        if GdipGetImageGraphicsContext(gp_bmp.cast::<GpImage>(), &mut g).0 == 0 && !g.is_null() {
-            // Alpha = 1 (0.4%) keeps the strip completely transparent while catching clicks across gaps.
-            let _ = GdipGraphicsClear(g, 0x0100_0000);
-            let _ = GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
-            let _ = GdipSetTextRenderingHint(g, TextRenderingHintAntiAlias);
-
-            let is_dark = taskbar_is_dark;
-            let accent_rgb = parse_hex_rgb(&payload.snapshot.theme.accent_hex);
-            let (ar, ag, ab) = accent_rgb;
-            let text_col = if is_dark {
-                argb(244, 255, 255, 255)
-            } else {
-                argb(235, 15, 23, 42)
-            };
-            let divider_col = if is_dark {
-                argb(38, 255, 255, 255)
-            } else {
-                argb(36, 15, 23, 42)
-            };
-            let track_col = if is_dark {
-                argb(46, 255, 255, 255)
-            } else {
-                argb(40, 15, 23, 42)
-            };
-            let accent_col = argb(255, ar, ag, ab);
-            let accent_muted_col = argb(135, ar, ag, ab);
-            let warning_rgb = if is_dark {
-                (245, 158, 11)
-            } else {
-                (217, 119, 6)
-            };
-            let danger_rgb = if is_dark {
-                (239, 68, 68)
-            } else {
-                (220, 38, 38)
-            };
-            let attention_col = argb(255, warning_rgb.0, warning_rgb.1, warning_rgb.2);
-            let warning_col = attention_col;
-            let warning_muted_col = argb(190, warning_rgb.0, warning_rgb.1, warning_rgb.2);
-            let danger_col = argb(255, danger_rgb.0, danger_rgb.1, danger_rgb.2);
-            let danger_muted_col = argb(205, danger_rgb.0, danger_rgb.1, danger_rgb.2);
-
-            let (font, fmt) = borrow_cached_text(s);
-
-            let slots: Vec<SlotKind> = payload
-                .snapshot
-                .providers
-                .iter()
-                .map(SlotKind::from_provider)
-                .collect();
-
-            let draw_style = StripDrawStyle {
-                height: h as f32,
-                scale: s,
-                phase,
-                text_color: text_col,
-                accent_rgb,
-                accent_color: accent_col,
-                accent_muted_color: accent_muted_col,
-                track_color: track_col,
-                attention_color: attention_col,
-                warning_rgb,
-                warning_color: warning_col,
-                warning_muted_color: warning_muted_col,
-                danger_rgb,
-                danger_color: danger_col,
-                danger_muted_color: danger_muted_col,
-                font,
-                fmt,
-            };
-
-            if payload.snapshot.providers.is_empty() {
-                draw_empty_slot(g, w as f32, &draw_style);
-            } else if payload.vertical {
-                let heights = slot_heights(&slots, payload.scale);
-                let mut sy = 4.0 * s;
-                for (idx, provider) in payload.snapshot.providers.iter().enumerate() {
-                    let sh = heights.get(idx).copied().unwrap_or(36.0 * s);
-                    if idx > 0 {
-                        let mut div_pen: *mut GpPen = std::ptr::null_mut();
-                        if GdipCreatePen1(divider_col, 1.0, UnitPixel, &mut div_pen).0 == 0
-                            && !div_pen.is_null()
-                        {
-                            let _ = GdipDrawLine(g, div_pen, 6.0 * s, sy, (w as f32) - 6.0 * s, sy);
-                            let _ = GdipDeletePen(div_pen);
-                        }
-                    }
-                    match provider.display_mode {
-                        DisplayMode::Quota => {
-                            draw_slot(g, provider, 0.0, sy, w as f32, sh, &draw_style)
-                        }
-                        DisplayMode::Activity => {
-                            draw_activity_slot(g, provider, 0.0, sy, w as f32, sh, &draw_style)
-                        }
-                    }
-                    sy += sh;
-                }
-            } else {
-                let widths = slot_widths(&slots, payload.scale);
-                let mut sx = 6.0 * s;
-                for (idx, provider) in payload.snapshot.providers.iter().enumerate() {
-                    let sw = widths.get(idx).copied().unwrap_or(74.0 * s);
-                    if idx > 0 {
-                        let mut div_pen: *mut GpPen = std::ptr::null_mut();
-                        if GdipCreatePen1(divider_col, 1.0, UnitPixel, &mut div_pen).0 == 0
-                            && !div_pen.is_null()
-                        {
-                            let _ = GdipDrawLine(g, div_pen, sx, 6.0 * s, sx, (h as f32) - 6.0 * s);
-                            let _ = GdipDeletePen(div_pen);
-                        }
-                    }
-                    match provider.display_mode {
-                        DisplayMode::Quota => {
-                            draw_slot(g, provider, sx, 0.0, sw, h as f32, &draw_style)
-                        }
-                        DisplayMode::Activity => {
-                            draw_activity_slot(g, provider, sx, 0.0, sw, h as f32, &draw_style)
-                        }
-                    }
-                    sx += sw;
-                }
+    let ulw_res = STRIP_SURFACE_CACHE.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        let needs_alloc = slot
+            .as_ref()
+            .is_none_or(|surf| surf.width != w || surf.height != h);
+        if needs_alloc {
+            if let Some(mut old) = slot.take() {
+                old.drop_resources();
             }
+            let screen_dc = GetDC(None);
+            let mem_dc = CreateCompatibleDC(Some(screen_dc));
+            if mem_dc.is_invalid() {
+                ReleaseDC(None, screen_dc);
+                return None;
+            }
+            let bmi = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: w,
+                    biHeight: -h,
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB.0,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let mut bits: *mut c_void = std::ptr::null_mut();
+            let Ok(hbmp) = CreateDIBSection(Some(mem_dc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0)
+            else {
+                let _ = DeleteDC(mem_dc);
+                ReleaseDC(None, screen_dc);
+                return None;
+            };
+            let old_bmp = SelectObject(mem_dc, hbmp.into());
+            ReleaseDC(None, screen_dc);
 
-            let _ = GdipDeleteGraphics(g);
+            let mut gp_bmp: *mut GpBitmap = std::ptr::null_mut();
+            if GdipCreateBitmapFromScan0(
+                w,
+                h,
+                w * 4,
+                PIXEL_FORMAT_32BPP_PARGB,
+                Some(bits.cast::<u8>()),
+                &mut gp_bmp,
+            )
+            .0 != 0
+                || gp_bmp.is_null()
+            {
+                SelectObject(mem_dc, old_bmp);
+                let _ = DeleteObject(hbmp.into());
+                let _ = DeleteDC(mem_dc);
+                return None;
+            }
+            let mut gp_graphics: *mut GpGraphics = std::ptr::null_mut();
+            if GdipGetImageGraphicsContext(gp_bmp.cast::<GpImage>(), &mut gp_graphics).0 != 0
+                || gp_graphics.is_null()
+            {
+                let _ = GdipDisposeImage(gp_bmp.cast::<GpImage>());
+                SelectObject(mem_dc, old_bmp);
+                let _ = DeleteObject(hbmp.into());
+                let _ = DeleteDC(mem_dc);
+                return None;
+            }
+            let _ = GdipSetSmoothingMode(gp_graphics, SmoothingModeAntiAlias);
+            let _ = GdipSetTextRenderingHint(gp_graphics, TextRenderingHintAntiAlias);
+            *slot = Some(CachedStripSurface {
+                width: w,
+                height: h,
+                mem_dc,
+                hbmp,
+                old_bmp,
+                gp_bmp,
+                gp_graphics,
+            });
         }
-        let _ = GdipDisposeImage(gp_bmp.cast::<GpImage>());
-    }
 
-    let sz = SIZE { cx: w, cy: h };
-    let pt_src = POINT { x: 0, y: 0 };
-    let blend = BLENDFUNCTION {
-        BlendOp: AC_SRC_OVER as u8,
-        BlendFlags: 0,
-        SourceConstantAlpha: 255,
-        AlphaFormat: AC_SRC_ALPHA as u8,
-    };
+        let surf = slot.as_ref()?;
+        let g = surf.gp_graphics;
+        // Alpha = 1 (0.4%) keeps the strip completely transparent while catching clicks across gaps.
+        let _ = GdipGraphicsClear(g, 0x0100_0000);
 
-    let _ = GdiFlush();
-    let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-    let ulw_res = UpdateLayeredWindow(
-        hwnd,
-        None,
-        None,
-        Some(&sz),
-        Some(mem_dc),
-        Some(&pt_src),
-        COLORREF(0),
-        Some(&blend),
-        ULW_ALPHA,
-    );
+        let is_dark = taskbar_is_dark;
+        let accent_rgb = parse_hex_rgb(&payload.snapshot.theme.accent_hex);
+        let (ar, ag, ab) = accent_rgb;
+        let text_col = if is_dark {
+            argb(244, 255, 255, 255)
+        } else {
+            argb(235, 15, 23, 42)
+        };
+        let divider_col = if is_dark {
+            argb(38, 255, 255, 255)
+        } else {
+            argb(36, 15, 23, 42)
+        };
+        let track_col = if is_dark {
+            argb(46, 255, 255, 255)
+        } else {
+            argb(40, 15, 23, 42)
+        };
+        let accent_col = argb(255, ar, ag, ab);
+        let accent_muted_col = argb(135, ar, ag, ab);
+        let warning_rgb = if is_dark {
+            (245, 158, 11)
+        } else {
+            (217, 119, 6)
+        };
+        let danger_rgb = if is_dark {
+            (239, 68, 68)
+        } else {
+            (220, 38, 38)
+        };
+        let attention_col = argb(255, warning_rgb.0, warning_rgb.1, warning_rgb.2);
+        let warning_col = attention_col;
+        let warning_muted_col = argb(190, warning_rgb.0, warning_rgb.1, warning_rgb.2);
+        let danger_col = argb(255, danger_rgb.0, danger_rgb.1, danger_rgb.2);
+        let danger_muted_col = argb(205, danger_rgb.0, danger_rgb.1, danger_rgb.2);
 
-    SelectObject(mem_dc, old_bmp);
-    let _ = DeleteObject(hbmp.into());
-    let _ = DeleteDC(mem_dc);
-    ReleaseDC(None, screen_dc);
+        let (font, fmt) = borrow_cached_text(s);
 
-    if ulw_res.is_ok() {
-        if let Some(key) = pending_cache_key {
-            *LAST_RENDER_STATE.lock().unwrap_or_else(|e| e.into_inner()) = Some(key);
+        let slots: Vec<SlotKind> = payload
+            .snapshot
+            .providers
+            .iter()
+            .map(SlotKind::from_provider)
+            .collect();
+
+        let draw_style = StripDrawStyle {
+            height: h as f32,
+            scale: s,
+            phase,
+            text_color: text_col,
+            accent_rgb,
+            accent_color: accent_col,
+            accent_muted_color: accent_muted_col,
+            track_color: track_col,
+            attention_color: attention_col,
+            warning_rgb,
+            warning_color: warning_col,
+            warning_muted_color: warning_muted_col,
+            danger_rgb,
+            danger_color: danger_col,
+            danger_muted_color: danger_muted_col,
+            font,
+            fmt,
+        };
+
+        if payload.snapshot.providers.is_empty() {
+            draw_empty_slot(g, w as f32, &draw_style);
+        } else if payload.vertical {
+            let heights = slot_heights(&slots, payload.scale);
+            let mut sy = 4.0 * s;
+            for (idx, provider) in payload.snapshot.providers.iter().enumerate() {
+                let sh = heights.get(idx).copied().unwrap_or(36.0 * s);
+                if idx > 0 {
+                    let mut div_pen: *mut GpPen = std::ptr::null_mut();
+                    if GdipCreatePen1(divider_col, 1.0, UnitPixel, &mut div_pen).0 == 0
+                        && !div_pen.is_null()
+                    {
+                        let _ = GdipDrawLine(g, div_pen, 6.0 * s, sy, (w as f32) - 6.0 * s, sy);
+                        let _ = GdipDeletePen(div_pen);
+                    }
+                }
+                match provider.display_mode {
+                    DisplayMode::Quota => {
+                        draw_slot(g, provider, 0.0, sy, w as f32, sh, &draw_style)
+                    }
+                    DisplayMode::Activity => {
+                        draw_activity_slot(g, provider, 0.0, sy, w as f32, sh, &draw_style)
+                    }
+                }
+                sy += sh;
+            }
+        } else {
+            let widths = slot_widths(&slots, payload.scale);
+            let mut sx = 6.0 * s;
+            for (idx, provider) in payload.snapshot.providers.iter().enumerate() {
+                let sw = widths.get(idx).copied().unwrap_or(74.0 * s);
+                if idx > 0 {
+                    let mut div_pen: *mut GpPen = std::ptr::null_mut();
+                    if GdipCreatePen1(divider_col, 1.0, UnitPixel, &mut div_pen).0 == 0
+                        && !div_pen.is_null()
+                    {
+                        let _ = GdipDrawLine(g, div_pen, sx, 6.0 * s, sx, (h as f32) - 6.0 * s);
+                        let _ = GdipDeletePen(div_pen);
+                    }
+                }
+                match provider.display_mode {
+                    DisplayMode::Quota => {
+                        draw_slot(g, provider, sx, 0.0, sw, h as f32, &draw_style)
+                    }
+                    DisplayMode::Activity => {
+                        draw_activity_slot(g, provider, sx, 0.0, sw, h as f32, &draw_style)
+                    }
+                }
+                sx += sw;
+            }
         }
-    } else {
-        *LAST_RENDER_STATE.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        request_strip_recreate(true);
+
+        let sz = SIZE { cx: w, cy: h };
+        let pt_src = POINT { x: 0, y: 0 };
+        let blend = BLENDFUNCTION {
+            BlendOp: AC_SRC_OVER as u8,
+            BlendFlags: 0,
+            SourceConstantAlpha: 255,
+            AlphaFormat: AC_SRC_ALPHA as u8,
+        };
+
+        let _ = GdiFlush();
+        Some(UpdateLayeredWindow(
+            hwnd,
+            None,
+            None,
+            Some(&sz),
+            Some(surf.mem_dc),
+            Some(&pt_src),
+            COLORREF(0),
+            Some(&blend),
+            ULW_ALPHA,
+        ))
+    });
+
+    match ulw_res {
+        Some(Ok(())) => {
+            if let Some(key) = pending_cache_key {
+                *LAST_RENDER_STATE.lock().unwrap_or_else(|e| e.into_inner()) = Some(key);
+            }
+        }
+        Some(Err(_)) => {
+            *LAST_RENDER_STATE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            *LAST_STRIP_RECT.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            request_strip_recreate(true);
+        }
+        None => {
+            *LAST_RENDER_STATE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        }
     }
 }
 
@@ -1006,6 +1167,8 @@ unsafe fn destroy_existing_strip() {
     ATTACHED_TRAY_HWND.store(0, Ordering::Release);
     ANIM_ACTIVE.store(false, Ordering::Release);
     *LAST_RENDER_STATE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    *LAST_STRIP_RECT.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    release_cached_surface();
 }
 
 #[cfg(windows)]
@@ -1177,6 +1340,7 @@ pub fn start_taskbar_strip(callbacks: StripCallbacks) {
                 let _ = DestroyWindow(wh);
             }
         }
+        release_cached_surface();
         release_cached_text();
         let _ = UnregisterClassW(PCWSTR(watch_class_name.as_ptr()), Some(hinstance.into()));
         let _ = UnregisterClassW(PCWSTR(class_name.as_ptr()), Some(hinstance.into()));
@@ -1285,5 +1449,48 @@ mod render_skip_tests {
         assert!(should_recreate_strip(true, 100, 100, false, true));
         assert!(!should_recreate_strip(true, 100, 100, true, true));
         assert!(!should_recreate_strip(true, 100, 100, false, false));
+    }
+
+    #[test]
+    fn animation_timer_skips_weekly_only_warning_and_idle_activity() {
+        use super::{
+            has_animated_slot, AgentAttentionState, DisplayMode, ProviderId, ProviderSnapshot,
+        };
+        let mk = |mode, attn, p5, p7| ProviderSnapshot {
+            id: ProviderId::ClaudeCode,
+            name: "Claude".to_string(),
+            attention: attn,
+            primary_percent: p5,
+            weekly_percent: p7,
+            windows: vec![],
+            data_source: "test".to_string(),
+            can_focus_window: false,
+            display_mode: mode,
+            detail_label: None,
+        };
+        assert!(!has_animated_slot(&[mk(
+            DisplayMode::Quota,
+            AgentAttentionState::Idle,
+            Some(20.0),
+            Some(88.0),
+        )]));
+        assert!(has_animated_slot(&[mk(
+            DisplayMode::Quota,
+            AgentAttentionState::Idle,
+            Some(85.0),
+            Some(30.0),
+        )]));
+        assert!(has_animated_slot(&[mk(
+            DisplayMode::Quota,
+            AgentAttentionState::Idle,
+            Some(20.0),
+            Some(100.0),
+        )]));
+        assert!(has_animated_slot(&[mk(
+            DisplayMode::Activity,
+            AgentAttentionState::Working,
+            None,
+            None,
+        )]));
     }
 }

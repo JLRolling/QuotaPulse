@@ -76,21 +76,30 @@ fn flyout_logical_height(
     has_update_banner: bool,
 ) -> f64 {
     use crate::config::constants::{
-        FLYOUT_ACTIVITY_ROW_PX, FLYOUT_DETAIL_ROW_PX, FLYOUT_PROVIDER_HEADER_PX,
+        FLYOUT_ACTIVITY_ROW_PX, FLYOUT_DETAIL_ROW_PX, FLYOUT_EMPTY_BODY_HEIGHT_PX,
+        FLYOUT_PROVIDER_HEADER_PX, FLYOUT_SETTINGS_EXTRA_PX, FLYOUT_UPDATE_EXTRA_PX,
         FLYOUT_WINDOW_ROW_PX,
     };
 
     let m = flyout_metrics(providers);
     let body_height = if m.total_providers == 0 {
-        126.0
+        FLYOUT_EMPTY_BODY_HEIGHT_PX
     } else {
         (m.quota_providers as f64 * FLYOUT_PROVIDER_HEADER_PX)
             + (m.quota_windows as f64 * FLYOUT_WINDOW_ROW_PX)
             + (m.activity_providers as f64 * FLYOUT_ACTIVITY_ROW_PX)
             + (m.activity_details as f64 * FLYOUT_DETAIL_ROW_PX)
     };
-    let settings_extra = if settings_open { 216.0 } else { 0.0 };
-    let update_extra = if has_update_banner { 40.0 } else { 0.0 };
+    let settings_extra = if settings_open {
+        FLYOUT_SETTINGS_EXTRA_PX
+    } else {
+        0.0
+    };
+    let update_extra = if has_update_banner {
+        FLYOUT_UPDATE_EXTRA_PX
+    } else {
+        0.0
+    };
     FLYOUT_BASE_HEIGHT_PX + body_height + settings_extra + update_extra
 }
 
@@ -191,8 +200,14 @@ pub fn position_flyout_window(
 
     let scale = mon.scale_factor().max(0.5);
     let phys_w = (FLYOUT_WIDTH_PX * scale).round() as u32;
-    let phys_h =
-        (flyout_logical_height(providers, settings_open, has_update_banner) * scale).round() as u32;
+    let max_h = mon
+        .size()
+        .height
+        .saturating_sub((48.0 * scale).round() as u32)
+        .max(160);
+    let phys_h = ((flyout_logical_height(providers, settings_open, has_update_banner) * scale)
+        .round() as u32)
+        .min(max_h);
 
     let (fx, fy) = if let Some(strip) = window.app_handle().get_webview_window(STRIP_WINDOW_LABEL) {
         if let (Ok(pos), Ok(size)) = (strip.outer_position(), strip.outer_size()) {

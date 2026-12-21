@@ -2,15 +2,13 @@ use std::collections::HashSet;
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::domain::attention::{evaluate_attention_state, AttentionSignals};
 use crate::domain::detector::DetectionRoots;
 use crate::domain::parser::{parse_codex_rollout_rate_limits, ParsedQuota};
 use crate::io::providers::cache::resolve_quota_with_cache;
-use crate::io::providers::{
-    display_mode_for, has_running_process, latest_mtime_secs, ProviderAdapter,
-};
+use crate::io::providers::{display_mode_for, has_running_process, ProviderAdapter};
 use crate::models::provider::{ProviderId, ProviderSnapshot};
 
 pub struct CodexAdapter;
@@ -25,41 +23,55 @@ fn find_newest_rollout(dir: &Path, depth: usize, best: &mut Option<(SystemTime, 
         return;
     };
     for entry in entries.flatten() {
-        let path = entry.path();
-        let Ok(meta) = entry.metadata() else {
+        let Ok(ft) = entry.file_type() else {
             continue;
         };
-        if meta.is_file() {
+        let path = entry.path();
+        if ft.is_file() {
             let name = entry.file_name();
             let name_str = name.to_string_lossy();
             if name_str.starts_with("rollout-") && name_str.ends_with(".jsonl") {
-                if let Ok(mtime) = meta.modified() {
-                    if best.as_ref().is_none_or(|(cur, _)| mtime > *cur) {
-                        *best = Some((mtime, path));
+                if let Ok(meta) = entry.metadata() {
+                    if let Ok(mtime) = meta.modified() {
+                        if best.as_ref().is_none_or(|(cur, _)| mtime > *cur) {
+                            *best = Some((mtime, path));
+                        }
                     }
                 }
             }
-        } else if meta.is_dir() && depth > 1 {
+        } else if ft.is_dir() && depth > 1 {
             find_newest_rollout(&path, depth - 1, best);
         }
     }
 }
 
-fn read_codex_rollout_quota(roots: &DetectionRoots, now_unix_secs: i64) -> Option<ParsedQuota> {
+fn read_codex_rollout_quota(
+    roots: &DetectionRoots,
+    now_unix_secs: i64,
+) -> (Option<ParsedQuota>, Option<i64>) {
     let sessions_dir = roots.user_profile.join(".codex").join("sessions");
     let mut newest: Option<(SystemTime, PathBuf)> = None;
     find_newest_rollout(&sessions_dir, 4, &mut newest);
-    let (_, path) = newest?;
+    let Some((mtime, path)) = newest else {
+        return (None, None);
+    };
+    let mtime_secs = mtime
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .map(|d| d.as_secs() as i64);
 
-    let mut file = fs::File::open(path).ok()?;
-    let meta = file.metadata().ok()?;
-    let tail_start = meta.len().saturating_sub(ROLLOUT_TAIL_BYTES);
-    file.seek(SeekFrom::Start(tail_start)).ok()?;
+    let parsed = (|| {
+        let mut file = fs::File::open(path).ok()?;
+        let meta = file.metadata().ok()?;
+        let tail_start = meta.len().saturating_sub(ROLLOUT_TAIL_BYTES);
+        file.seek(SeekFrom::Start(tail_start)).ok()?;
 
-    let mut buf = Vec::new();
-    file.read_to_end(&mut buf).ok()?;
-    let text = String::from_utf8_lossy(&buf);
-    parse_codex_rollout_rate_limits(&text, now_unix_secs)
+        let mut buf = Vec::new();
+        file.read_to_end(&mut buf).ok()?;
+        let text = String::from_utf8_lossy(&buf);
+        parse_codex_rollout_rate_limits(&text, now_unix_secs)
+    })();
+    (parsed, mtime_secs)
 }
 
 impl ProviderAdapter for CodexAdapter {
@@ -73,7 +85,7 @@ impl ProviderAdapter for CodexAdapter {
         running_procs: &HashSet<String>,
         now_unix_secs: i64,
     ) -> ProviderSnapshot {
-        let live = read_codex_rollout_quota(roots, now_unix_secs);
+        let (live, last_activity_at) = read_codex_rollout_quota(roots, now_unix_secs);
         let parsed = resolve_quota_with_cache(
             ProviderId::CodexCli,
             "codex",
@@ -81,7 +93,6 @@ impl ProviderAdapter for CodexAdapter {
             "codex-local",
             now_unix_secs,
         );
-        let last_activity_at = latest_mtime_secs(&roots.user_profile.join(".codex"), 3);
         let process_running = has_running_process(running_procs, &["codex.exe", "codex"]);
 
         let attention = evaluate_attention_state(

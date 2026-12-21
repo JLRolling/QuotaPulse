@@ -159,6 +159,18 @@ pub fn focus_provider_window(provider: ProviderId) -> Result<(), String> {
     }
 }
 
+/// Returns `true` when the mouse cursor is currently inside the Windows taskbar strip.
+pub fn is_cursor_over_strip() -> bool {
+    #[cfg(windows)]
+    {
+        crate::io::win_taskbar_strip::is_cursor_over_strip()
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
 /// Updates the taskbar strip (Windows) or SNI tray icon + Waybar JSON (Linux).
 pub fn update_status_surface(
     app: &tauri::AppHandle,

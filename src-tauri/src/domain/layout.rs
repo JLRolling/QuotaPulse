@@ -1,7 +1,8 @@
 use crate::config::constants::{
     ACTIVITY_SLOT_WIDTH_PX, ACTIVITY_VERTICAL_SLOT_HEIGHT_PX, FLYOUT_ACTIVITY_ROW_PX,
-    FLYOUT_BASE_HEIGHT_PX, FLYOUT_DETAIL_ROW_PX, FLYOUT_GAP_ABOVE_TASKBAR_PX,
-    FLYOUT_PROVIDER_HEADER_PX, FLYOUT_WIDTH_PX, FLYOUT_WINDOW_ROW_PX, PILL_BASE_PADDING_PX,
+    FLYOUT_BASE_HEIGHT_PX, FLYOUT_DETAIL_ROW_PX, FLYOUT_EMPTY_BODY_HEIGHT_PX,
+    FLYOUT_GAP_ABOVE_TASKBAR_PX, FLYOUT_PROVIDER_HEADER_PX, FLYOUT_SETTINGS_EXTRA_PX,
+    FLYOUT_UPDATE_EXTRA_PX, FLYOUT_WIDTH_PX, FLYOUT_WINDOW_ROW_PX, PILL_BASE_PADDING_PX,
     PILL_HEIGHT_PX, PILL_LEFT_MARGIN_PX, PILL_SLOT_WIDTH_PX,
 };
 use crate::config::settings::TaskbarPlacement;
@@ -259,19 +260,32 @@ pub fn compute_flyout_rect_for_strip(
     let scale = geom.scale.max(0.5);
     let width = (FLYOUT_WIDTH_PX * scale).round() as i32;
     let body_height = if metrics.total_providers == 0 {
-        126.0
+        FLYOUT_EMPTY_BODY_HEIGHT_PX
     } else {
         (metrics.quota_providers as f64 * FLYOUT_PROVIDER_HEADER_PX)
             + (metrics.quota_windows as f64 * FLYOUT_WINDOW_ROW_PX)
             + (metrics.activity_providers as f64 * FLYOUT_ACTIVITY_ROW_PX)
             + (metrics.activity_details as f64 * FLYOUT_DETAIL_ROW_PX)
     };
-    let settings_extra = if settings_open { 216.0 } else { 0.0 };
-    let update_extra = if has_update_banner { 40.0 } else { 0.0 };
+    let settings_extra = if settings_open {
+        FLYOUT_SETTINGS_EXTRA_PX
+    } else {
+        0.0
+    };
+    let update_extra = if has_update_banner {
+        FLYOUT_UPDATE_EXTRA_PX
+    } else {
+        0.0
+    };
     let logical_height = FLYOUT_BASE_HEIGHT_PX + body_height + settings_extra + update_extra;
-    let height = (logical_height * scale).round() as i32;
     let gap = (FLYOUT_GAP_ABOVE_TASKBAR_PX * scale).round() as i32;
     let edge_pad = (8.0 * scale).round() as i32;
+    let taskbar_band = match geom.edge {
+        TaskbarEdge::Bottom | TaskbarEdge::Top => geom.taskbar.height,
+        TaskbarEdge::Left | TaskbarEdge::Right => 0,
+    };
+    let max_height = (geom.monitor.height - taskbar_band - gap - edge_pad * 2).max(160);
+    let height = ((logical_height * scale).round() as i32).min(max_height);
 
     let strip_screen_x = geom.taskbar.x + strip_local.x;
     let strip_screen_y = geom.taskbar.y + strip_local.y;
@@ -315,10 +329,7 @@ pub fn compute_flyout_rect_for_strip(
         TaskbarEdge::Bottom | TaskbarEdge::Top => raw_x.clamp(mon_left, mon_right),
         TaskbarEdge::Left | TaskbarEdge::Right => raw_x,
     };
-    let y = match geom.edge {
-        TaskbarEdge::Left | TaskbarEdge::Right => raw_y.clamp(mon_top, mon_bottom),
-        TaskbarEdge::Bottom | TaskbarEdge::Top => raw_y,
-    };
+    let y = raw_y.clamp(mon_top, mon_bottom);
 
     PixelRect {
         x,
@@ -483,5 +494,75 @@ mod tests {
             compute_flyout_rect_for_strip(&left_edge_bar, vert_strip, &metrics, false, false);
         assert!(vert_flyout.x > 56);
         assert!(vert_flyout.y >= 8);
+    }
+
+    #[test]
+    fn sizes_empty_state_without_clipping_and_clamps_tall_flyout_on_high_dpi() {
+        let geom_1x = TaskbarGeometry {
+            taskbar: PixelRect {
+                x: 0,
+                y: 1032,
+                width: 1920,
+                height: 48,
+            },
+            monitor: PixelRect {
+                x: 0,
+                y: 0,
+                width: 1920,
+                height: 1080,
+            },
+            edge: TaskbarEdge::Bottom,
+            is_centered: true,
+            tray_notify: None,
+            taskbar_buttons: None,
+            scale: 1.0,
+        };
+        let empty_rect = compute_flyout_rect_for_strip(
+            &geom_1x,
+            compute_pill_local_rect(48, 0, 1.0),
+            &FlyoutContentMetrics::default(),
+            false,
+            false,
+        );
+        assert!(
+            empty_rect.height >= 300,
+            "empty flyout must fit header + description + button + footer"
+        );
+
+        let geom_225 = TaskbarGeometry {
+            taskbar: PixelRect {
+                x: 0,
+                y: 1350,
+                width: 2560,
+                height: 90,
+            },
+            monitor: PixelRect {
+                x: 0,
+                y: 0,
+                width: 2560,
+                height: 1440,
+            },
+            edge: TaskbarEdge::Bottom,
+            is_centered: true,
+            tray_notify: None,
+            taskbar_buttons: None,
+            scale: 2.25,
+        };
+        let six_quota = FlyoutContentMetrics {
+            total_providers: 6,
+            quota_providers: 6,
+            quota_windows: 14,
+            activity_providers: 0,
+            activity_details: 0,
+        };
+        let tall = compute_flyout_rect_for_strip(
+            &geom_225,
+            compute_pill_local_rect(90, 6, 2.25),
+            &six_quota,
+            true,
+            true,
+        );
+        assert!(tall.y >= 18);
+        assert!(tall.y + tall.height <= 1350);
     }
 }

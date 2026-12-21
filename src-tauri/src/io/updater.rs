@@ -1,6 +1,6 @@
 use std::fs;
 #[cfg(any(windows, target_os = "linux"))]
-use std::io::{Read, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -10,8 +10,10 @@ use serde::{Deserialize, Serialize};
 use crate::config::settings::app_data_dir;
 #[cfg(windows)]
 use crate::domain::updater::paths_match_windows_dir;
+#[cfg(windows)]
+use crate::domain::updater::verify_sha256_reader;
 #[cfg(any(windows, target_os = "linux"))]
-use crate::domain::updater::{is_trusted_release_url, verify_sha256_hex, verify_sha256_reader};
+use crate::domain::updater::{is_trusted_release_url, stream_and_verify_sha256};
 use crate::domain::updater::{parse_github_release_for_target, InstallKind, UpdatePlatform};
 use crate::io::platform::release_singleton;
 use crate::models::app_state::UpdateInfo;
@@ -328,7 +330,11 @@ pub fn check_for_updates(force: bool) -> Result<Option<UpdateInfo>, String> {
 }
 
 #[cfg(any(windows, target_os = "linux"))]
-fn download_and_verify_bytes(info: &UpdateInfo, expected_magic: &[u8]) -> Result<Vec<u8>, String> {
+fn download_and_verify_to_writer<W: Write>(
+    info: &UpdateInfo,
+    writer: &mut W,
+    expected_magic: &[u8],
+) -> Result<(), String> {
     if !is_trusted_release_url(&info.download_url) {
         return Err("untrusted release download URL rejected".to_string());
     }
@@ -339,7 +345,7 @@ fn download_and_verify_bytes(info: &UpdateInfo, expected_magic: &[u8]) -> Result
 
     let client = shared_updater_client()?;
 
-    let resp = client
+    let mut resp = client
         .get(&info.download_url)
         .header(
             "User-Agent",
@@ -355,22 +361,15 @@ fn download_and_verify_bytes(info: &UpdateInfo, expected_magic: &[u8]) -> Result
         ));
     }
 
-    let mut bytes = Vec::new();
-    let mut limited = resp.take((MAX_DOWNLOAD_BYTES + 1) as u64);
-    limited
-        .read_to_end(&mut bytes)
-        .map_err(|e| format!("failed reading update binary: {e}"))?;
-    if bytes.len() > MAX_DOWNLOAD_BYTES {
-        return Err("downloaded binary exceeds maximum safe size".to_string());
-    }
-    if bytes.len() < 64 * 1024 || !bytes.starts_with(expected_magic) {
-        return Err("downloaded payload is not a valid executable".to_string());
-    }
-    if !verify_sha256_hex(&bytes, expected_sha) {
-        return Err("downloaded update failed SHA-256 integrity check".to_string());
-    }
-
-    Ok(bytes)
+    stream_and_verify_sha256(
+        &mut resp,
+        writer,
+        expected_sha,
+        64 * 1024,
+        MAX_DOWNLOAD_BYTES as u64,
+        expected_magic,
+    )
+    .map(|_| ())
 }
 
 /// Opens `path` read-only with `FILE_SHARE_READ` only (no concurrent write/delete/rename), verifies
@@ -424,7 +423,6 @@ pub fn stage_verified_update(info: &UpdateInfo) -> Result<StagedUpdate, String> 
             let _ = fs::remove_file(&setup_path);
         }
 
-        let bytes = download_and_verify_bytes(info, b"MZ")?;
         let tmp_path = dir.join(format!("QuotaPulse-{}-setup.exe.tmp", info.version));
         let _ = fs::remove_file(&tmp_path);
         {
@@ -433,12 +431,11 @@ pub fn stage_verified_update(info: &UpdateInfo) -> Result<StagedUpdate, String> 
                 .create_new(true)
                 .open(&tmp_path)
                 .map_err(|e| format!("failed creating staged setup file: {e}"))?;
-            tmp_file
-                .write_all(&bytes)
-                .map_err(|e| format!("failed writing setup file: {e}"))?;
-            tmp_file
-                .flush()
-                .map_err(|e| format!("failed flushing setup file: {e}"))?;
+            if let Err(err) = download_and_verify_to_writer(info, &mut tmp_file, b"MZ") {
+                drop(tmp_file);
+                let _ = fs::remove_file(&tmp_path);
+                return Err(err);
+            }
         }
         fs::rename(&tmp_path, &setup_path).map_err(|e| {
             let _ = fs::remove_file(&tmp_path);
@@ -465,16 +462,17 @@ pub fn stage_verified_update(info: &UpdateInfo) -> Result<StagedUpdate, String> 
     let staged_path = exe_dir.join(format!("QuotaPulse-{}.new", info.version));
     let _ = fs::remove_file(&staged_path);
 
-    let bytes = download_and_verify_bytes(info, b"MZ")?;
     let mut file = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .share_mode(FILE_SHARE_READ)
         .open(&staged_path)
         .map_err(|e| format!("failed staging portable update: {e}"))?;
-    file.write_all(&bytes)
-        .map_err(|e| format!("failed writing portable update: {e}"))?;
-    let _ = file.flush();
+    if let Err(err) = download_and_verify_to_writer(info, &mut file, b"MZ") {
+        drop(file);
+        let _ = fs::remove_file(&staged_path);
+        return Err(err);
+    }
 
     Ok(StagedUpdate {
         is_installer: false,
@@ -583,31 +581,18 @@ pub fn stage_verified_update(info: &UpdateInfo) -> Result<StagedUpdate, String> 
     let staged_path = parent.join(format!("QuotaPulse-{}.AppImage.new", info.version));
     let _ = fs::remove_file(&staged_path);
 
-    let bytes = download_and_verify_bytes(info, b"\x7fELF")?;
     let mut file = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(&staged_path)
         .map_err(|e| format!("failed staging AppImage update: {e}"))?;
-    file.write_all(&bytes)
-        .map_err(|e| format!("failed writing AppImage update: {e}"))?;
-    file.flush()
-        .map_err(|e| format!("failed flushing AppImage update: {e}"))?;
+    if let Err(err) = download_and_verify_to_writer(info, &mut file, b"\x7fELF") {
+        drop(file);
+        let _ = fs::remove_file(&staged_path);
+        return Err(err);
+    }
     fs::set_permissions(&staged_path, fs::Permissions::from_mode(0o755))
         .map_err(|e| format!("failed setting executable permission on AppImage: {e}"))?;
-
-    let expected_sha = info
-        .sha256
-        .as_deref()
-        .ok_or_else(|| "missing SHA-256 digest".to_string())?;
-    let mut verify_file = fs::File::open(&staged_path)
-        .map_err(|e| format!("failed reopening staged AppImage: {e}"))?;
-    if !verify_sha256_reader(&mut verify_file, expected_sha)
-        .map_err(|e| format!("failed verifying staged AppImage: {e}"))?
-    {
-        let _ = fs::remove_file(&staged_path);
-        return Err("staged AppImage failed post-write SHA-256 check".to_string());
-    }
 
     Ok(StagedUpdate {
         is_installer: false,

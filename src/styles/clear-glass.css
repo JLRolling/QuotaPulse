@@ -96,14 +96,19 @@ body {
     color: var(--qp-accent);
 }
 
-.window-pill .slot.is-warning .slot-percent,
-.window-pill .slot.is-warning .bar-short {
+.window-pill .slot.is-warning .slot-percent {
     color: var(--qp-warning);
 }
 
-.window-pill .slot.is-exhausted .slot-percent,
-.window-pill .slot.is-exhausted .bar-short,
-.window-pill .slot.is-exhausted .bar-weekly {
+.window-pill .slot.is-exhausted .slot-percent {
+    color: var(--qp-danger);
+}
+
+.window-pill .micro-bar.is-warning {
+    color: var(--qp-warning);
+}
+
+.window-pill .micro-bar.is-exhausted {
     color: var(--qp-danger);
 }
 
@@ -188,19 +193,33 @@ body {
     border-radius: 12px;
 }
 
-.window-flyout::before {
-    content: "";
+.pointer-spotlight {
     position: fixed;
-    inset: 0;
+    top: -240px;
+    left: -240px;
+    width: 480px;
+    height: 480px;
     pointer-events: none;
     background: radial-gradient(
-        240px circle at var(--qp-pointer-x, -300px) var(--qp-pointer-y, -300px),
+        circle at center,
         color-mix(in srgb, var(--qp-accent) 11%, transparent),
-        transparent 72%
+        transparent 68%
     );
-    opacity: var(--qp-pointer-active, 0);
+    opacity: 0;
+    transform: translate3d(-300px, -300px, 0);
     transition: opacity 220ms ease;
+    will-change: transform, opacity;
     z-index: 0;
+}
+
+.pointer-spotlight.is-active {
+    opacity: 1;
+}
+
+body.is-hidden *,
+body.is-hidden *::before,
+body.is-hidden *::after {
+    animation-play-state: paused !important;
 }
 
 #flyout-root {
@@ -228,7 +247,17 @@ body {
     overflow: hidden;
 }
 
+.flyout-scroll {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    overflow-x: hidden;
+    scrollbar-width: thin;
+    scrollbar-color: color-mix(in srgb, var(--qp-text) 18%, transparent) transparent;
+}
+
 .flyout-header {
+    flex: 0 0 auto;
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -260,11 +289,32 @@ body {
     background: transparent;
     color: var(--qp-muted);
     cursor: pointer;
+    transition: background-color 160ms ease, color 160ms ease,
+        transform 260ms cubic-bezier(0.16, 1, 0.3, 1), box-shadow 160ms ease;
 }
 
 .gear-button[aria-expanded='true'] {
     color: var(--qp-text);
     background: var(--qp-track);
+}
+
+.gear-button:hover,
+.gear-button:focus-visible {
+    background: color-mix(in srgb, var(--qp-accent) 14%, color-mix(in srgb, var(--qp-text) 8%, transparent));
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--qp-accent) 28%, transparent);
+    outline: none;
+}
+
+.gear-button svg {
+    transition: transform 280ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.gear-button:hover svg {
+    transform: rotate(32deg);
+}
+
+.gear-button:active {
+    transform: scale(0.93);
 }
 
 .gear-button:focus-visible,
@@ -279,13 +329,34 @@ body {
     gap: 8px;
     padding: 10px 16px;
     border-bottom: 1px solid var(--qp-border);
+    animation: qp-panel-reveal 180ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@keyframes qp-panel-reveal {
+    from {
+        opacity: 0;
+        transform: translateY(-4px);
+    }
+    to {
+        opacity: 1;
+        transform: translateY(0);
+    }
 }
 
 .setting {
     display: flex;
     align-items: center;
     gap: 8px;
+    border-radius: 6px;
+    padding: 5px 8px;
+    margin-left: -8px;
+    margin-right: -8px;
     cursor: pointer;
+    transition: background-color 150ms ease;
+}
+
+.setting:hover {
+    background: color-mix(in srgb, var(--qp-accent) 8%, color-mix(in srgb, var(--qp-text) 5%, transparent));
 }
 
 .setting input {
@@ -320,8 +391,8 @@ body {
 
 .provider:hover,
 .provider:focus-visible {
-    background: color-mix(in srgb, var(--qp-accent) 9%, rgba(255, 255, 255, 0.04));
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+    background: color-mix(in srgb, var(--qp-accent) 9%, color-mix(in srgb, var(--qp-text) 4%, transparent));
+    box-shadow: inset 0 1px 0 color-mix(in srgb, var(--qp-text) 6%, transparent);
     outline: none;
 }
 
@@ -332,59 +403,7 @@ body {
 }
 
 .provider:active {
-    background: color-mix(in srgb, var(--qp-accent) 14%, rgba(255, 255, 255, 0.03));
-}
-
-.gear-button {
-    border-radius: 6px;
-    transition: background-color 160ms ease, color 160ms ease,
-        transform 260ms cubic-bezier(0.16, 1, 0.3, 1), box-shadow 160ms ease;
-}
-
-.gear-button:hover,
-.gear-button:focus-visible {
-    background: color-mix(in srgb, var(--qp-accent) 14%, rgba(255, 255, 255, 0.08));
-    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--qp-accent) 28%, transparent);
-    outline: none;
-}
-
-.gear-button:hover svg {
-    transform: rotate(32deg);
-}
-
-.gear-button svg {
-    transition: transform 280ms cubic-bezier(0.16, 1, 0.3, 1);
-}
-
-.gear-button:active {
-    transform: scale(0.93);
-}
-
-.settings {
-    animation: qp-panel-reveal 180ms cubic-bezier(0.16, 1, 0.3, 1) both;
-}
-
-@keyframes qp-panel-reveal {
-    from {
-        opacity: 0;
-        transform: translateY(-4px);
-    }
-    to {
-        opacity: 1;
-        transform: translateY(0);
-    }
-}
-
-.setting {
-    border-radius: 6px;
-    padding: 5px 8px;
-    margin-left: -8px;
-    margin-right: -8px;
-    transition: background-color 150ms ease;
-}
-
-.setting:hover {
-    background: color-mix(in srgb, var(--qp-accent) 8%, rgba(255, 255, 255, 0.05));
+    background: color-mix(in srgb, var(--qp-accent) 14%, color-mix(in srgb, var(--qp-text) 3%, transparent));
 }
 
 .placement-row {
@@ -404,7 +423,7 @@ body {
     gap: 2px;
     padding: 2px;
     border-radius: 6px;
-    background: rgba(255, 255, 255, 0.05);
+    background: color-mix(in srgb, var(--qp-text) 5%, transparent);
     border: 1px solid var(--qp-border);
 }
 
@@ -422,12 +441,12 @@ body {
 
 .placement-btn:hover:not(:disabled) {
     color: var(--qp-text);
-    background: rgba(255, 255, 255, 0.07);
+    background: color-mix(in srgb, var(--qp-text) 7%, transparent);
 }
 
 .placement-btn.is-active {
     color: var(--qp-text);
-    background: color-mix(in srgb, var(--qp-accent) 26%, rgba(255, 255, 255, 0.08));
+    background: color-mix(in srgb, var(--qp-accent) 26%, color-mix(in srgb, var(--qp-text) 8%, transparent));
 }
 
 .placement-btn:disabled {
@@ -464,7 +483,7 @@ body {
 .check-updates-btn,
 .update-install-btn {
     border: 1px solid color-mix(in srgb, var(--qp-accent) 35%, var(--qp-border));
-    background: color-mix(in srgb, var(--qp-accent) 16%, rgba(255, 255, 255, 0.06));
+    background: color-mix(in srgb, var(--qp-accent) 16%, color-mix(in srgb, var(--qp-text) 6%, transparent));
     color: var(--qp-text);
     font-size: 11px;
     font-weight: 500;
@@ -479,7 +498,7 @@ body {
 .check-updates-btn:focus-visible,
 .update-install-btn:hover:not(:disabled),
 .update-install-btn:focus-visible {
-    background: color-mix(in srgb, var(--qp-accent) 28%, rgba(255, 255, 255, 0.1));
+    background: color-mix(in srgb, var(--qp-accent) 28%, color-mix(in srgb, var(--qp-text) 10%, transparent));
     border-color: var(--qp-accent);
     outline: none;
 }
@@ -522,7 +541,6 @@ body {
     text-align: center;
     gap: 8px;
     padding: 20px 18px 18px;
-    border-bottom: 1px solid var(--qp-border);
 }
 
 .empty-state-icon {
@@ -533,7 +551,7 @@ body {
     height: 34px;
     border-radius: 10px;
     color: var(--qp-accent);
-    background: color-mix(in srgb, var(--qp-accent) 14%, rgba(255, 255, 255, 0.05));
+    background: color-mix(in srgb, var(--qp-accent) 14%, color-mix(in srgb, var(--qp-text) 5%, transparent));
     border: 1px solid color-mix(in srgb, var(--qp-accent) 26%, transparent);
 }
 
@@ -557,7 +575,7 @@ body {
     font-size: 11.5px;
     font-weight: 500;
     color: var(--qp-text);
-    background: color-mix(in srgb, var(--qp-accent) 16%, rgba(255, 255, 255, 0.06));
+    background: color-mix(in srgb, var(--qp-accent) 16%, color-mix(in srgb, var(--qp-text) 6%, transparent));
     border: 1px solid color-mix(in srgb, var(--qp-accent) 32%, transparent);
     cursor: pointer;
     transition: background-color 150ms ease, transform 120ms ease, border-color 150ms ease;
@@ -565,26 +583,13 @@ body {
 
 .refresh-button:hover,
 .refresh-button:focus-visible {
-    background: color-mix(in srgb, var(--qp-accent) 24%, rgba(255, 255, 255, 0.1));
+    background: color-mix(in srgb, var(--qp-accent) 24%, color-mix(in srgb, var(--qp-text) 10%, transparent));
     border-color: color-mix(in srgb, var(--qp-accent) 48%, transparent);
     outline: none;
 }
 
 .refresh-button:active {
     transform: scale(0.96);
-}
-
-.provider.is-static {
-    cursor: default;
-}
-
-.provider.is-static:hover {
-    background: transparent;
-    box-shadow: none;
-}
-
-.provider.is-static:hover::before {
-    opacity: 0;
 }
 
 .provider-badges {
@@ -598,7 +603,7 @@ body {
     padding: 1px 6px;
     border-radius: 4px;
     color: var(--qp-muted);
-    background: rgba(255, 255, 255, 0.06);
+    background: color-mix(in srgb, var(--qp-text) 6%, transparent);
     border: 1px solid var(--qp-border);
 }
 
@@ -631,6 +636,12 @@ body {
     .gear-button svg,
     .bar-fill,
     .refresh-button,
+    .placement-btn,
+    .check-updates-btn,
+    .update-install-btn,
+    .footer-refresh-btn,
+    .footer-refresh-btn.is-spinning svg,
+    .pointer-spotlight,
     .working-dot,
     .provider-working .bar-short .bar-fill::after,
     .quota-row.is-warning .bar-fill,
@@ -648,6 +659,8 @@ body {
     display: flex;
     align-items: center;
     justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
     margin-bottom: 7px;
 }
 
@@ -677,11 +690,15 @@ body {
     display: flex;
     align-items: center;
     gap: 8px;
+    min-width: 0;
 }
 
 .provider-name {
     font-size: 14px;
     font-weight: 600;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 
 .status {
@@ -845,8 +862,8 @@ body {
 }
 
 @keyframes qp-warn-pulse {
-    0%, 100% { filter: brightness(1); }
-    50% { filter: brightness(1.22); }
+    0%, 100% { opacity: 0.78; }
+    50% { opacity: 1; }
 }
 
 @keyframes qp-danger-pulse {
@@ -855,6 +872,7 @@ body {
 }
 
 .flyout-footer {
+    flex: 0 0 auto;
     margin-top: auto;
     display: flex;
     align-items: center;
@@ -884,7 +902,7 @@ body {
 .footer-refresh-btn:hover:not(:disabled),
 .footer-refresh-btn:focus-visible {
     color: var(--qp-text);
-    background: color-mix(in srgb, var(--qp-accent) 14%, rgba(255, 255, 255, 0.08));
+    background: color-mix(in srgb, var(--qp-accent) 14%, color-mix(in srgb, var(--qp-text) 8%, transparent));
     outline: none;
 }
 

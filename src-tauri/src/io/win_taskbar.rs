@@ -1,16 +1,10 @@
-use std::collections::HashSet;
-#[cfg(windows)]
-use std::ffi::OsStr;
-#[cfg(windows)]
-use std::os::windows::ffi::OsStrExt;
-
-use crate::config::constants::SHELL_TRAY_WND_CLASS;
 use crate::config::settings::TaskbarPlacement;
 use crate::domain::layout::{
     compute_flyout_rect_for_strip, compute_strip_local_rect, flyout_metrics, infer_taskbar_edge,
     PixelRect, SlotKind, TaskbarEdge, TaskbarGeometry,
 };
 use crate::models::provider::{ProviderId, ProviderSnapshot};
+use std::collections::HashSet;
 
 #[cfg(windows)]
 fn rect_to_pixel(r: windows::Win32::Foundation::RECT) -> PixelRect {
@@ -60,13 +54,8 @@ pub fn query_taskbar_geometry() -> Option<(windows::Win32::Foundation::HWND, Tas
     use windows::Win32::UI::HiDpi::GetDpiForWindow;
     use windows::Win32::UI::WindowsAndMessaging::{FindWindowExW, FindWindowW, GetWindowRect};
 
-    let class_name: Vec<u16> = OsStr::new(SHELL_TRAY_WND_CLASS)
-        .encode_wide()
-        .chain(Some(0))
-        .collect();
-
     unsafe {
-        let hwnd = FindWindowW(PCWSTR(class_name.as_ptr()), PCWSTR::null()).ok()?;
+        let hwnd = FindWindowW(w!("Shell_TrayWnd"), PCWSTR::null()).ok()?;
         let mut raw_rect = RECT::default();
         GetWindowRect(hwnd, &mut raw_rect).ok()?;
         let taskbar = rect_to_pixel(raw_rect);
@@ -180,7 +169,7 @@ pub fn position_flyout_window(
     use windows::Win32::Foundation::RECT;
     use windows::Win32::UI::WindowsAndMessaging::{
         GetWindowRect, IsWindowVisible, SetWindowPos, HWND_TOPMOST, SET_WINDOW_POS_FLAGS,
-        SWP_NOACTIVATE, SWP_SHOWWINDOW,
+        SWP_NOACTIVATE,
     };
 
     let Some((_, geom)) = query_taskbar_geometry() else {
@@ -199,17 +188,14 @@ pub fn position_flyout_window(
     if let Ok(hwnd) = window.hwnd() {
         unsafe {
             let already_visible = IsWindowVisible(hwnd).as_bool();
-            if already_visible && !activate {
-                let mut current = RECT::default();
-                if GetWindowRect(hwnd, &mut current).is_ok() && rect_to_pixel(current) == flyout {
-                    return;
-                }
+            let mut current = RECT::default();
+            if GetWindowRect(hwnd, &mut current).is_ok() && rect_to_pixel(current) == flyout {
+                return;
             }
-            let flags = match (already_visible, activate) {
-                (true, true) => SET_WINDOW_POS_FLAGS(0),
-                (true, false) => SWP_NOACTIVATE,
-                (false, true) => SWP_SHOWWINDOW,
-                (false, false) => SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            let flags = if already_visible && activate {
+                SET_WINDOW_POS_FLAGS(0)
+            } else {
+                SWP_NOACTIVATE
             };
             let _ = SetWindowPos(
                 hwnd,

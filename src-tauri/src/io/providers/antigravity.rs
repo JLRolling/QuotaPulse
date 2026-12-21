@@ -24,6 +24,7 @@ pub struct AntigravityAdapter;
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const QUOTA_CACHE_TTL: Duration = Duration::from_secs(10);
+const QUOTA_FAILURE_CACHE_TTL: Duration = Duration::from_secs(60);
 const AGY_TIMEOUT: Duration = Duration::from_secs(3);
 const AGY_MAX_STDOUT_BYTES: u64 = 512 * 1024;
 const RPC_TIMEOUT: Duration = Duration::from_millis(450);
@@ -130,12 +131,13 @@ fn run_agy_with_timeout(agy_bin: &Path) -> Option<String> {
 
     let mut child = cmd.spawn().ok()?;
     let mut stdout = child.stdout.take()?;
-    let reader = std::thread::spawn(move || {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
         let mut buf = Vec::new();
         let _ = (&mut stdout)
             .take(AGY_MAX_STDOUT_BYTES)
             .read_to_end(&mut buf);
-        buf
+        let _ = tx.send(buf);
     });
 
     let deadline = Instant::now() + AGY_TIMEOUT;
@@ -158,8 +160,11 @@ fn run_agy_with_timeout(agy_bin: &Path) -> Option<String> {
         }
     };
 
-    let bytes = reader.join().ok()?;
-    success.then(|| String::from_utf8_lossy(&bytes).into_owned())
+    if !success {
+        return None;
+    }
+    let bytes = rx.recv_timeout(Duration::from_millis(500)).ok()?;
+    Some(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 fn query_antigravity_usage_cached(
@@ -171,7 +176,12 @@ fn query_antigravity_usage_cached(
     if !force_refresh {
         let guard = AGY_CACHE.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(cached) = guard.as_ref() {
-            if cached.fetched_at.elapsed() < QUOTA_CACHE_TTL {
+            let ttl = if cached.quota.is_some() {
+                QUOTA_CACHE_TTL
+            } else {
+                QUOTA_FAILURE_CACHE_TTL
+            };
+            if cached.fetched_at.elapsed() < ttl {
                 return cached.quota.clone();
             }
         }

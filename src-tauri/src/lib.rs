@@ -89,13 +89,15 @@ pub fn run() {
     let seed_providers = app_data_dir()
         .map(|d| io::providers::collect_cached_seed(&seed_detected, &d.join("events")))
         .unwrap_or_default();
+    let initial_theme = io::platform::read_theme_tokens();
+    let initial_theme_setup = initial_theme.clone();
     {
         let mut guard = shared_state.inner.blocking_write();
         guard.app_version = env!("CARGO_PKG_VERSION").to_string();
         guard.detected_count = seed_providers.len() as u32;
         guard.providers = seed_providers;
         guard.settings = initial_settings;
-        guard.theme = io::platform::read_theme_tokens();
+        guard.theme = initial_theme;
         guard.locale = initial_locale.clone();
     }
 
@@ -163,18 +165,20 @@ pub fn run() {
                 })
                 .build(app)?;
 
-            let initial_theme = io::platform::read_theme_tokens();
             let linux_has_tray = if cfg!(target_os = "linux") {
                 io::linux_tray::has_status_notifier_watcher()
             } else {
                 true
             };
             if let Some(flyout) = app.get_webview_window(FLYOUT_WINDOW_LABEL) {
-                io::platform::apply_flyout_glass_effect(&flyout, initial_theme.is_dark);
+                io::platform::apply_flyout_glass_effect(&flyout, initial_theme_setup.is_dark);
                 let flyout_handle = flyout.clone();
                 let hide_ts = shared_state.last_flyout_hidden_ms.clone();
+                let hide_by_strip = shared_state.hidden_by_strip_click.clone();
                 flyout.on_window_event(move |event| {
                     if linux_has_tray && matches!(event, WindowEvent::Focused(false)) {
+                        hide_by_strip
+                            .store(io::platform::is_cursor_over_strip(), Ordering::Relaxed);
                         hide_ts.store(Utc::now().timestamp_millis(), Ordering::Relaxed);
                         let _ = flyout_handle.hide();
                     }
@@ -207,7 +211,7 @@ pub fn run() {
                     );
                     io::linux_tray::update_linux_tray_and_waybar(app.handle(), &initial_snap);
                 }
-                if io::linux_tray::should_show_flyout_on_startup() {
+                if !linux_has_tray || std::env::args().any(|a| a == "--show") {
                     let show_app = app.handle().clone();
                     let show_state = shared_state.clone();
                     tauri::async_runtime::spawn(async move {
@@ -227,17 +231,19 @@ pub fn run() {
 
             let app_handle = app.handle().clone();
             let poll_state = shared_state.clone();
+            let mut last_theme = initial_theme_setup.clone();
             tauri::async_runtime::spawn(async move {
-                let mut last_theme = io::platform::read_theme_tokens();
                 let mut tick_count: u64 = 0;
 
                 loop {
                     let (interval_secs, ollama_active) = {
                         let guard = poll_state.inner.read().await;
-                        let ollama_running = guard
-                            .providers
-                            .iter()
-                            .any(|p| p.id == ProviderId::Ollama && p.can_focus_window);
+                        let ollama_running = guard.providers.iter().any(|p| {
+                            p.id == ProviderId::Ollama
+                                && (p.attention
+                                    == crate::models::provider::AgentAttentionState::Working
+                                    || p.detail_label.is_some())
+                        });
                         (
                             u64::from(guard.settings.refresh_interval_secs),
                             ollama_running,
@@ -260,7 +266,9 @@ pub fn run() {
                     }
 
                     if tick_count.is_multiple_of(2) {
-                        if let Some(current_theme) = io::platform::try_read_theme_tokens() {
+                        if let Ok(Some(current_theme)) =
+                            tokio::task::spawn_blocking(io::platform::try_read_theme_tokens).await
+                        {
                             if current_theme != last_theme {
                                 last_theme = current_theme.clone();
                                 if let Some(flyout) =
@@ -302,53 +310,54 @@ pub fn run() {
                     if let Ok(Ok(found)) =
                         tokio::task::spawn_blocking(|| io::updater::check_for_updates(false)).await
                     {
-                        let snapshot = {
+                        let (changed, snapshot) = {
                             let mut guard = upd_state.inner.write().await;
+                            let changed = guard.update_available != found;
                             guard.app_version = env!("CARGO_PKG_VERSION").to_string();
                             guard.update_available = found.clone();
-                            guard.clone()
+                            (changed, guard.clone())
                         };
-                        if let Some(flyout) = upd_app.get_webview_window(FLYOUT_WINDOW_LABEL) {
-                            if flyout.is_visible().unwrap_or(false) {
-                                let settings_open = upd_state.settings_open.load(Ordering::Relaxed);
-                                reposition_flyout(&flyout, &snapshot, settings_open, false);
+                        if changed {
+                            if let Some(flyout) = upd_app.get_webview_window(FLYOUT_WINDOW_LABEL) {
+                                if flyout.is_visible().unwrap_or(false) {
+                                    let settings_open =
+                                        upd_state.settings_open.load(Ordering::Relaxed);
+                                    reposition_flyout(&flyout, &snapshot, settings_open, false);
+                                }
                             }
+                            let _ = snapshot.emit(&upd_app);
                         }
-                        let _ = snapshot.emit(&upd_app);
 
                         if snapshot.settings.auto_update_enabled {
                             if let Some(info) = found {
-                                if upd_state
-                                    .update_in_progress
-                                    .compare_exchange(
-                                        false,
-                                        true,
-                                        Ordering::AcqRel,
-                                        Ordering::Acquire,
-                                    )
-                                    .is_ok()
+                                let flyout_open = upd_app
+                                    .get_webview_window(FLYOUT_WINDOW_LABEL)
+                                    .is_some_and(|w| w.is_visible().unwrap_or(false));
+                                let kind = io::updater::detect_install_kind();
+                                let can_silent_apply = matches!(
+                                    kind,
+                                    domain::updater::InstallKind::Portable
+                                        | domain::updater::InstallKind::PerUser
+                                );
+                                if can_silent_apply
+                                    && !flyout_open
+                                    && io::updater::should_auto_apply_version(&info.version)
+                                    && upd_state
+                                        .update_in_progress
+                                        .compare_exchange(
+                                            false,
+                                            true,
+                                            Ordering::AcqRel,
+                                            Ordering::Acquire,
+                                        )
+                                        .is_ok()
                                 {
-                                    let flyout_open = upd_app
-                                        .get_webview_window(FLYOUT_WINDOW_LABEL)
-                                        .is_some_and(|w| w.is_visible().unwrap_or(false));
                                     let version_tag = info.version.clone();
                                     let applied = tokio::task::spawn_blocking(move || {
                                         let staged = io::updater::stage_verified_update(&info)?;
-                                        let kind = io::updater::detect_install_kind();
-                                        let can_silent_apply = matches!(
-                                            kind,
-                                            domain::updater::InstallKind::Portable
-                                                | domain::updater::InstallKind::PerUser
-                                        );
-                                        if can_silent_apply
-                                            && !flyout_open
-                                            && io::updater::should_auto_apply_version(&version_tag)
-                                        {
-                                            io::updater::apply_staged_update(staged)?;
-                                            io::updater::record_auto_update_attempt(&version_tag);
-                                            return Ok::<bool, String>(true);
-                                        }
-                                        Ok::<bool, String>(false)
+                                        io::updater::apply_staged_update(staged)?;
+                                        io::updater::record_auto_update_attempt(&version_tag);
+                                        Ok::<bool, String>(true)
                                     })
                                     .await;
                                     upd_state.update_in_progress.store(false, Ordering::Release);

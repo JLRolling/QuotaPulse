@@ -12,7 +12,7 @@ use crate::io::autostart::set_windows_autostart;
 use crate::io::fs_probe::{env_detection_roots, WindowsFsProbe};
 use crate::io::platform::{
     detect_ui_locale, focus_provider_window, position_flyout_window, snapshot_running_processes,
-    try_read_theme_tokens, update_status_surface,
+    update_status_surface,
 };
 use crate::io::providers;
 use crate::io::providers::claude::configure_claude_hooks;
@@ -20,9 +20,9 @@ use crate::models::app_state::{AppSnapshot, SharedState, UpdateInfo};
 use crate::models::provider::{AgentAttentionState, ProviderId};
 use crate::models::theme::ThemeTokens;
 
-const FLYOUT_TOGGLE_DEBOUNCE_MS: i64 = 250;
+const FLYOUT_STRIP_CLICK_GUARD_MS: i64 = 2000;
 
-/// Recomputes full provider + theme snapshot on a blocking worker, updates shared state, and emits UI events.
+/// Recomputes full provider snapshot on a blocking worker, updates shared state, and emits UI events.
 pub async fn refresh_snapshot_internal(
     app: &AppHandle,
     state: &SharedState,
@@ -31,23 +31,24 @@ pub async fn refresh_snapshot_internal(
     let _refresh_guard = state.refresh_lock.lock().await;
 
     let hooks_enabled = state.inner.read().await.settings.claude_hooks_enabled;
-    let (mut providers_data, theme_opt, locale) = tokio::task::spawn_blocking(move || {
+    let (mut providers_data, locale) = tokio::task::spawn_blocking(move || {
         let roots = env_detection_roots();
         let detected = detect_installed_providers(&WindowsFsProbe, &roots);
         let running_procs = snapshot_running_processes();
         let now_secs = Utc::now().timestamp();
         let data =
             providers::collect_all(&detected, &roots, &running_procs, now_secs, force_refresh);
-        let theme = try_read_theme_tokens();
         let locale = detect_ui_locale();
-        (data, theme, locale)
+        (data, locale)
     })
     .await
-    .unwrap_or_else(|_| (Vec::new(), None, detect_ui_locale()));
+    .unwrap_or_else(|_| (Vec::new(), detect_ui_locale()));
 
     if !hooks_enabled {
         for provider in &mut providers_data {
-            if provider.attention == AgentAttentionState::NeedsInput {
+            if provider.id == ProviderId::ClaudeCode
+                && provider.attention == AgentAttentionState::NeedsInput
+            {
                 provider.attention = AgentAttentionState::Idle;
             }
         }
@@ -59,18 +60,22 @@ pub async fn refresh_snapshot_internal(
         guard.app_version = env!("CARGO_PKG_VERSION").to_string();
         guard.detected_count = providers_data.len() as u32;
         guard.providers = providers_data;
-        guard.updated_unix_ms = now_ms;
+        guard.updated_unix_ms = Some(now_ms);
         guard.locale = locale;
-        if let Some(theme) = theme_opt {
-            guard.theme = theme;
-        }
         guard.clone()
     };
 
     let flyout = app.get_webview_window(FLYOUT_WINDOW_LABEL);
     update_status_surface(app, &snapshot, flyout.as_ref());
 
-    let _ = snapshot.emit(app);
+    // Linux's floating strip is a WebView listening to `appSnapshot`, so only skip hidden emits on Windows.
+    if cfg!(not(windows))
+        || flyout
+            .as_ref()
+            .is_some_and(|w| w.is_visible().unwrap_or(false))
+    {
+        let _ = snapshot.emit(app);
+    }
     snapshot
 }
 
@@ -99,6 +104,7 @@ pub async fn toggle_flyout_internal(app: &AppHandle, state: &SharedState) -> Res
 
     let is_visible = flyout.is_visible().unwrap_or(false);
     if is_visible {
+        state.hidden_by_strip_click.store(false, Ordering::Relaxed);
         let _ = flyout.hide();
         state
             .last_flyout_hidden_ms
@@ -106,14 +112,17 @@ pub async fn toggle_flyout_internal(app: &AppHandle, state: &SharedState) -> Res
         return Ok(false);
     }
 
-    let hidden_at = state.last_flyout_hidden_ms.load(Ordering::Relaxed);
-    if Utc::now().timestamp_millis() - hidden_at < FLYOUT_TOGGLE_DEBOUNCE_MS {
-        return Ok(false);
+    if state.hidden_by_strip_click.swap(false, Ordering::Relaxed) {
+        let hidden_at = state.last_flyout_hidden_ms.load(Ordering::Relaxed);
+        if Utc::now().timestamp_millis() - hidden_at < FLYOUT_STRIP_CLICK_GUARD_MS {
+            return Ok(false);
+        }
     }
 
     let snapshot = state.inner.read().await.clone();
     let settings_open = state.settings_open.load(Ordering::Relaxed);
-    reposition_flyout(&flyout, &snapshot, settings_open, true);
+    let _ = snapshot.emit(app);
+    reposition_flyout(&flyout, &snapshot, settings_open, false);
     let _ = flyout.show();
     let _ = flyout.set_focus();
     Ok(true)
@@ -202,12 +211,18 @@ pub async fn set_autostart(
     app: AppHandle,
     state: State<'_, SharedState>,
 ) -> Result<AppSnapshot, String> {
-    set_windows_autostart(enabled)?;
     let mut updated_settings = state.inner.read().await.settings.clone();
     updated_settings.autostart_enabled = enabled;
-    if let Some(path) = app_data_dir().map(|d| d.join("settings.json")) {
-        save_settings_to(&path, &updated_settings)?;
-    }
+    let settings_to_save = updated_settings.clone();
+    tokio::task::spawn_blocking(move || {
+        set_windows_autostart(enabled)?;
+        if let Some(path) = app_data_dir().map(|d| d.join("settings.json")) {
+            save_settings_to(&path, &settings_to_save)?;
+        }
+        Ok::<(), String>(())
+    })
+    .await
+    .map_err(|e| format!("autostart task failed: {e}"))??;
     {
         let mut guard = state.inner.write().await;
         guard.settings = updated_settings;
@@ -221,15 +236,18 @@ pub async fn set_claude_hooks(
     app: AppHandle,
     state: State<'_, SharedState>,
 ) -> Result<AppSnapshot, String> {
-    tokio::task::spawn_blocking(move || configure_claude_hooks(enabled))
-        .await
-        .map_err(|e| format!("hook config task failed: {e}"))??;
-
     let mut updated_settings = state.inner.read().await.settings.clone();
     updated_settings.claude_hooks_enabled = enabled;
-    if let Some(path) = app_data_dir().map(|d| d.join("settings.json")) {
-        save_settings_to(&path, &updated_settings)?;
-    }
+    let settings_to_save = updated_settings.clone();
+    tokio::task::spawn_blocking(move || {
+        configure_claude_hooks(enabled)?;
+        if let Some(path) = app_data_dir().map(|d| d.join("settings.json")) {
+            save_settings_to(&path, &settings_to_save)?;
+        }
+        Ok::<(), String>(())
+    })
+    .await
+    .map_err(|e| format!("hook config task failed: {e}"))??;
     {
         let mut guard = state.inner.write().await;
         guard.settings = updated_settings;
@@ -245,9 +263,15 @@ pub async fn set_taskbar_placement(
 ) -> Result<AppSnapshot, String> {
     let mut updated_settings = state.inner.read().await.settings.clone();
     updated_settings.taskbar_placement = placement;
-    if let Some(path) = app_data_dir().map(|d| d.join("settings.json")) {
-        save_settings_to(&path, &updated_settings)?;
-    }
+    let settings_to_save = updated_settings.clone();
+    tokio::task::spawn_blocking(move || {
+        if let Some(path) = app_data_dir().map(|d| d.join("settings.json")) {
+            save_settings_to(&path, &settings_to_save)?;
+        }
+        Ok::<(), String>(())
+    })
+    .await
+    .map_err(|e| format!("save settings task failed: {e}"))??;
     let snapshot = {
         let mut guard = state.inner.write().await;
         guard.settings = updated_settings;
@@ -299,9 +323,15 @@ pub async fn set_auto_update(
 ) -> Result<AppSnapshot, String> {
     let mut updated_settings = state.inner.read().await.settings.clone();
     updated_settings.auto_update_enabled = enabled;
-    if let Some(path) = app_data_dir().map(|d| d.join("settings.json")) {
-        save_settings_to(&path, &updated_settings)?;
-    }
+    let settings_to_save = updated_settings.clone();
+    tokio::task::spawn_blocking(move || {
+        if let Some(path) = app_data_dir().map(|d| d.join("settings.json")) {
+            save_settings_to(&path, &settings_to_save)?;
+        }
+        Ok::<(), String>(())
+    })
+    .await
+    .map_err(|e| format!("save settings task failed: {e}"))??;
     let snapshot = {
         let mut guard = state.inner.write().await;
         guard.settings = updated_settings;

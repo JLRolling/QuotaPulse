@@ -74,8 +74,8 @@ fn max_quota_percentage(snapshot: &AppSnapshot) -> u8 {
         .round() as u8
 }
 
-/// Formats a single-line JSON status payload compatible with Waybar and Polybar custom modules.
-pub fn format_waybar_json(snapshot: &AppSnapshot) -> String {
+/// Formats a single-line JSON status payload and its plain tooltip string for Waybar/tray.
+pub fn format_waybar_payload(snapshot: &AppSnapshot) -> (String, String) {
     let quota_parts: Vec<String> = snapshot
         .providers
         .iter()
@@ -127,6 +127,7 @@ pub fn format_waybar_json(snapshot: &AppSnapshot) -> String {
     if tooltip_lines.is_empty() {
         tooltip_lines.push("QuotaPulse: No AI tools detected".to_string());
     }
+    let tooltip = tooltip_lines.join("\n");
 
     let severity = highest_snapshot_severity(snapshot);
     let attention = highest_snapshot_attention(snapshot);
@@ -144,13 +145,19 @@ pub fn format_waybar_json(snapshot: &AppSnapshot) -> String {
 
     let payload = serde_json::json!({
         "text": text,
-        "tooltip": tooltip_lines.join("\n"),
+        "tooltip": tooltip,
         "class": classes,
         "percentage": max_quota_percentage(snapshot),
     });
-    serde_json::to_string(&payload).unwrap_or_else(|_| {
+    let json = serde_json::to_string(&payload).unwrap_or_else(|_| {
         r#"{"text":"QP","tooltip":"QuotaPulse","class":["quotapulse"],"percentage":0}"#.to_string()
-    })
+    });
+    (json, tooltip)
+}
+
+/// Formats a single-line JSON status payload compatible with Waybar and Polybar custom modules.
+pub fn format_waybar_json(snapshot: &AppSnapshot) -> String {
+    format_waybar_payload(snapshot).0
 }
 
 fn blend_pixel(buf: &mut [u8], x: i32, y: i32, rgb: (u8, u8, u8), alpha: u8) {

@@ -1,5 +1,7 @@
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 
 use serde::{Deserialize, Serialize};
 
@@ -9,6 +11,8 @@ use crate::models::provider::ProviderId;
 
 pub const MAX_CACHE_AGE_SECS: i64 = 7 * 24 * 3600;
 const MAX_CACHE_FUTURE_SKEW_SECS: i64 = 300;
+
+static LAST_SAVED_QUOTA: OnceLock<Mutex<HashMap<PathBuf, ParsedQuota>>> = OnceLock::new();
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct PersistedQuotaEntry {
@@ -52,28 +56,40 @@ pub fn load_cached_quota_from(
     Some(entry.quota).filter(has_real_quota)
 }
 
-/// Atomically persists a live quota snapshot to `dir` while skipping empty fallback entries.
+/// Atomically persists a live quota snapshot to `dir` while skipping empty fallback entries
+/// and redundant disk writes when the parsed payload is unchanged.
 pub fn save_cached_quota_to(
     dir: &Path,
     provider_slug: &str,
     quota: &ParsedQuota,
     now_unix_secs: i64,
 ) {
-    if !has_real_quota(quota) {
+    if !has_real_quota(quota)
+        || quota.data_source.ends_with("-stale")
+        || quota.data_source.ends_with("-cached")
+    {
         return;
+    }
+    let path = cache_file_path(dir, provider_slug);
+    let cache = LAST_SAVED_QUOTA.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock() {
+        if guard.get(&path) == Some(quota) {
+            return;
+        }
     }
     if fs::create_dir_all(dir).is_err() {
         return;
     }
-    let path = cache_file_path(dir, provider_slug);
     let tmp = dir.join(format!("{provider_slug}_quota_cache.json.tmp"));
     let payload = PersistedQuotaEntry {
         saved_at_unix_secs: now_unix_secs,
         quota: quota.clone(),
     };
     if let Ok(json) = serde_json::to_string(&payload) {
-        if fs::write(&tmp, json).is_ok() {
-            let _ = fs::rename(&tmp, &path);
+        if fs::write(&tmp, json).is_ok() && fs::rename(&tmp, &path).is_ok() {
+            if let Ok(mut guard) = cache.lock() {
+                guard.insert(path, quota.clone());
+            }
         }
     }
 }
@@ -89,7 +105,9 @@ pub fn resolve_quota_with_cache_in(
 ) -> ParsedQuota {
     if let Some(live) = live_quota.filter(has_real_quota) {
         if let Some(cache_dir) = dir {
-            save_cached_quota_to(cache_dir, provider_slug, &live, now_unix_secs);
+            if !live.data_source.ends_with("-stale") && !live.data_source.ends_with("-cached") {
+                save_cached_quota_to(cache_dir, provider_slug, &live, now_unix_secs);
+            }
         }
         return live;
     }
@@ -263,6 +281,31 @@ mod tests {
         );
         assert_eq!(fallback.data_source, "antigravity-local");
         assert_eq!(fallback.primary_percent, None);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn does_not_refresh_disk_ttl_for_stale_live_quota() {
+        let dir = unique_temp_dir("stale_ttl");
+        let saved_at = 1_700_000_000;
+        let live = sample_antigravity_quota();
+        save_cached_quota_to(&dir, "claude", &live, saved_at);
+
+        let mut stale = live.clone();
+        stale.data_source = "claude-oauth-stale".to_string();
+        let resolved = resolve_quota_with_cache_in(
+            Some(&dir),
+            ProviderId::ClaudeCode,
+            "claude",
+            Some(stale),
+            "local-logs",
+            saved_at + MAX_CACHE_AGE_SECS + 10,
+        );
+        assert_eq!(resolved.data_source, "claude-oauth-stale");
+        assert!(
+            load_cached_quota_from(&dir, "claude", saved_at + MAX_CACHE_AGE_SECS + 10).is_none()
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }

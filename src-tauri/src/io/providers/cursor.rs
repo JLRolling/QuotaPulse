@@ -2,7 +2,7 @@ use std::collections::HashSet;
 
 use crate::domain::attention::{evaluate_attention_state, AttentionSignals};
 use crate::domain::detector::DetectionRoots;
-use crate::io::providers::cache::resolve_quota_with_cache;
+use crate::domain::parser::build_local_activity_fallback;
 use crate::io::providers::{
     display_mode_for, has_running_process, latest_mtime_secs, ProviderAdapter,
 };
@@ -21,13 +21,7 @@ impl ProviderAdapter for CursorAdapter {
         running_procs: &HashSet<String>,
         now_unix_secs: i64,
     ) -> ProviderSnapshot {
-        let parsed = resolve_quota_with_cache(
-            ProviderId::Cursor,
-            "cursor",
-            None,
-            "cursor-local",
-            now_unix_secs,
-        );
+        let parsed = build_local_activity_fallback(ProviderId::Cursor, "cursor-local");
         let workspace_storage = roots
             .roaming_app_data
             .join("Cursor")

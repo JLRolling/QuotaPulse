@@ -54,18 +54,20 @@ pub fn latest_mtime_secs(dir: &Path, max_depth: usize) -> Option<i64> {
             return;
         };
         for entry in entries.flatten() {
-            let entry_path = entry.path();
-            if let Ok(meta) = entry.metadata() {
-                if meta.is_file() {
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            if ft.is_file() {
+                if let Ok(meta) = entry.metadata() {
                     if let Ok(modified) = meta.modified() {
                         if let Ok(dur) = modified.duration_since(UNIX_EPOCH) {
                             let secs = dur.as_secs() as i64;
                             *best = Some(best.map_or(secs, |cur| cur.max(secs)));
                         }
                     }
-                } else if meta.is_dir() && depth > 1 {
-                    walk(&entry_path, depth - 1, best);
                 }
+            } else if ft.is_dir() && depth > 1 {
+                walk(&entry.path(), depth - 1, best);
             }
         }
     }

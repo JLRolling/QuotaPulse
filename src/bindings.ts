@@ -96,7 +96,7 @@ export type AppSnapshot_Deserialize = {
 	appVersion: string,
 	detectedCount: number,
 	providers: ProviderSnapshot_Deserialize[],
-	updatedUnixMs: number | null,
+	updatedUnixMs?: number | null,
 	settings: AppSettings_Deserialize,
 	theme: ThemeTokens,
 	locale: string,

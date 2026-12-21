@@ -138,6 +138,63 @@ pub fn verify_sha256_reader<R: std::io::Read>(
     Ok(out == expected_hex.to_ascii_lowercase())
 }
 
+/// Streams `reader` into `writer` with a 64 KiB buffer while validating size, magic header, and SHA-256.
+pub fn stream_and_verify_sha256<R: std::io::Read, W: std::io::Write>(
+    reader: &mut R,
+    writer: &mut W,
+    expected_hex: &str,
+    min_bytes: u64,
+    max_bytes: u64,
+    expected_magic: &[u8],
+) -> Result<u64, String> {
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    let mut total: u64 = 0;
+    let mut header = Vec::with_capacity(expected_magic.len());
+
+    loop {
+        let n = reader
+            .read(&mut buf)
+            .map_err(|e| format!("failed reading update binary: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        total = total.saturating_add(n as u64);
+        if total > max_bytes {
+            return Err("downloaded binary exceeds maximum safe size".to_string());
+        }
+        if header.len() < expected_magic.len() {
+            let need = expected_magic.len() - header.len();
+            let take = need.min(n);
+            header.extend_from_slice(&buf[..take]);
+            if header.len() == expected_magic.len() && header != expected_magic {
+                return Err("downloaded payload is not a valid executable".to_string());
+            }
+        }
+        hasher.update(&buf[..n]);
+        writer
+            .write_all(&buf[..n])
+            .map_err(|e| format!("failed writing update binary: {e}"))?;
+    }
+
+    if total < min_bytes || header != expected_magic {
+        return Err("downloaded payload is not a valid executable".to_string());
+    }
+    writer
+        .flush()
+        .map_err(|e| format!("failed flushing update binary: {e}"))?;
+
+    let mut out = String::with_capacity(64);
+    for byte in hasher.finalize() {
+        use std::fmt::Write;
+        let _ = write!(out, "{byte:02x}");
+    }
+    if out != expected_hex.to_ascii_lowercase() {
+        return Err("downloaded update failed SHA-256 integrity check".to_string());
+    }
+    Ok(total)
+}
+
 /// Parses GitHub `/releases/latest` JSON for Windows installer/portable preference.
 pub fn parse_github_release(
     raw_json: &str,
@@ -300,6 +357,46 @@ mod tests {
         assert!(verify_sha256_reader(&mut ok, &expected).unwrap());
         let mut bad: &[u8] = b"tampered";
         assert!(!verify_sha256_reader(&mut bad, &expected).unwrap());
+    }
+
+    #[test]
+    fn streams_and_verifies_magic_size_and_sha256() {
+        let payload = b"MZQuotaPulse-stream-payload";
+        let expected = compute_sha256_hex(payload);
+        let mut out = Vec::new();
+        let written = stream_and_verify_sha256(
+            &mut std::io::Cursor::new(payload),
+            &mut out,
+            &expected,
+            8,
+            64,
+            b"MZ",
+        )
+        .unwrap();
+        assert_eq!(written, payload.len() as u64);
+        assert_eq!(out, payload);
+
+        let mut bad_magic = Vec::new();
+        assert!(stream_and_verify_sha256(
+            &mut std::io::Cursor::new(b"XXQuotaPulse-stream-payload"),
+            &mut bad_magic,
+            &expected,
+            8,
+            64,
+            b"MZ",
+        )
+        .is_err());
+
+        let mut too_big = Vec::new();
+        assert!(stream_and_verify_sha256(
+            &mut std::io::Cursor::new(payload),
+            &mut too_big,
+            &expected,
+            8,
+            10,
+            b"MZ",
+        )
+        .is_err());
     }
 
     #[test]

@@ -7,7 +7,8 @@ import type {
     UpdateInfo,
 } from "../bindings";
 import { clampPercent, formatPercent, h, svgIcon } from "../dom";
-import { formatWindowReset, type UiDictionary, type UiLocale } from "../i18n.ts";
+import { formatAge, formatWindowReset, type UiDictionary, type UiLocale } from "../i18n.ts";
+export { formatAge };
 import {
     emptyStateIconMarkup,
     gearIconMarkup,
@@ -37,13 +38,12 @@ const checkboxHandlers = new WeakMap<HTMLInputElement, (enabled: boolean) => voi
 const placementHandlers = new WeakMap<HTMLButtonElement, () => void>();
 const panelCallbacks = new WeakMap<HTMLElement, RenderCallbacks>();
 const updateInfoBindings = new WeakMap<HTMLElement, UpdateInfo>();
+let settingsOpenChain: Promise<void> = Promise.resolve();
 
-export function formatAge(updatedUnixMs: number | null, t: UiDictionary): string {
-    if (updatedUnixMs === null) return t.waitingForData;
-    const seconds = Math.max(0, Math.floor((Date.now() - updatedUnixMs) / 1000));
-    if (seconds < 5) return t.justNow;
-    if (seconds < 60) return t.updatedSeconds(seconds);
-    return t.updatedMinutes(Math.floor(seconds / 60));
+function persistSettingsOpen(open: boolean): void {
+    settingsOpenChain = settingsOpenChain
+        .then(() => commands.setFlyoutSettingsOpen(open).then(() => undefined))
+        .catch(() => undefined);
 }
 
 function statusTag(
@@ -325,8 +325,10 @@ export function syncEmptyStateSection(
                 flyoutState.scanning = false;
                 cb.onApplySnapshot(snap);
             })
-            .catch(() => {
+            .catch((err) => {
                 flyoutState.scanning = false;
+                const msg = err instanceof Error ? err.message : String(err);
+                flyoutState.errorBanner = `${cb.t.settingErrorPrefix}: ${msg}`;
                 cb.onRender();
             });
     });
@@ -700,7 +702,7 @@ export function syncHeaderSection(
     gear.addEventListener("click", () => {
         const cb = panelCallbacks.get(header);
         flyoutState.settingsOpen = !flyoutState.settingsOpen;
-        void commands.setFlyoutSettingsOpen(flyoutState.settingsOpen).catch(() => undefined);
+        persistSettingsOpen(flyoutState.settingsOpen);
         cb?.onRender();
     });
 
@@ -758,8 +760,10 @@ export function syncFooterSection(
                 flyoutState.scanning = false;
                 cb.onApplySnapshot(snap);
             })
-            .catch(() => {
+            .catch((err) => {
                 flyoutState.scanning = false;
+                const msg = err instanceof Error ? err.message : String(err);
+                flyoutState.errorBanner = `${cb.t.settingErrorPrefix}: ${msg}`;
                 cb.onRender();
             });
     });

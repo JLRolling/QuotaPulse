@@ -2,6 +2,7 @@ import "./styles/clear-glass.css";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { commands, events, type AppSnapshot, type ProviderSnapshot } from "./bindings";
 import { clampPercent, formatPercent } from "./dom";
+import { reconcileChildren, setClassIfChanged, setTextIfChanged } from "./flyout/reconcile";
 import { providerIconMarkup } from "./icons";
 import { providerQuotaSeverity, quotaSeverity } from "./quotaStatus";
 import { applyThemeTokens } from "./theme";
@@ -25,7 +26,16 @@ function svgIcon(markup: string, className = "icon"): HTMLElement {
     return span;
 }
 
-function renderQuotaSlot(provider: ProviderSnapshot): HTMLElement {
+function syncAttentionDot(iconWrap: HTMLElement, needsInput: boolean): void {
+    const dot = iconWrap.querySelector(".attention-dot");
+    if (needsInput && !dot) {
+        iconWrap.appendChild(el("span", "attention-dot"));
+    } else if (!needsInput && dot) {
+        dot.remove();
+    }
+}
+
+function syncQuotaSlot(existing: HTMLElement | undefined, provider: ProviderSnapshot): HTMLElement {
     const sev = providerQuotaSeverity({
         displayMode: provider.displayMode,
         primaryPercent: provider.primaryPercent ?? null,
@@ -40,43 +50,99 @@ function renderQuotaSlot(provider: ProviderSnapshot): HTMLElement {
     if (sev === "warning") cls.push("is-warning");
     if (sev === "exhausted") cls.push("is-exhausted");
     if (provider.attention === "working") cls.push("is-working");
-
-    const slot = el("div", cls.join(" "));
-    const head = el("div", "slot-head");
-    const iconWrap = svgIcon(providerIconMarkup(provider.id), "slot-icon");
-    if (provider.attention === "needsInput") {
-        iconWrap.appendChild(el("span", "attention-dot"));
-    }
-    head.append(iconWrap, el("span", "slot-percent", formatPercent(provider.primaryPercent)));
-
-    const bars = el("div", "slot-bars");
-    const shortBar = el("div", "micro-bar bar-short");
-    const shortFill = el("div", "bar-fill");
-    shortFill.style.width = `${clampPercent(provider.primaryPercent)}%`;
-    shortBar.appendChild(shortFill);
-
-    const weeklyBar = el("div", "micro-bar bar-weekly");
-    const weeklyFill = el("div", "bar-fill");
-    weeklyFill.style.width = `${clampPercent(provider.weeklyPercent)}%`;
-    weeklyBar.appendChild(weeklyFill);
+    const slotClass = cls.join(" ");
 
     const p5Sev = quotaSeverity(provider.primaryPercent);
-    if (p5Sev === "warning") shortBar.classList.add("is-warning");
-    if (p5Sev === "exhausted") shortBar.classList.add("is-exhausted");
+    const p5Class = [
+        "micro-bar",
+        "bar-short",
+        p5Sev === "warning" ? "is-warning" : "",
+        p5Sev === "exhausted" ? "is-exhausted" : "",
+    ]
+        .filter(Boolean)
+        .join(" ");
+
+    const p7Sev = quotaSeverity(provider.weeklyPercent);
+    const p7Class = [
+        "micro-bar",
+        "bar-weekly",
+        p7Sev === "warning" ? "is-warning" : "",
+        p7Sev === "exhausted" ? "is-exhausted" : "",
+    ]
+        .filter(Boolean)
+        .join(" ");
+
+    const pctText = formatPercent(provider.primaryPercent);
+    const shortWidth = `${clampPercent(provider.primaryPercent) ?? 0}%`;
+    const weeklyWidth = `${clampPercent(provider.weeklyPercent) ?? 0}%`;
+    const needsInput = provider.attention === "needsInput";
+
+    if (existing && existing.dataset.slotKind === "quota") {
+        const iconWrap = existing.querySelector<HTMLElement>(".slot-icon");
+        const pctEl = existing.querySelector<HTMLElement>(".slot-percent");
+        const shortBar = existing.querySelector<HTMLElement>(".bar-short");
+        const shortFill = shortBar?.querySelector<HTMLElement>(".bar-fill");
+        const weeklyBar = existing.querySelector<HTMLElement>(".bar-weekly");
+        const weeklyFill = weeklyBar?.querySelector<HTMLElement>(".bar-fill");
+        if (iconWrap && pctEl && shortBar && shortFill && weeklyBar && weeklyFill) {
+            setClassIfChanged(existing, slotClass);
+            syncAttentionDot(iconWrap, needsInput);
+            setTextIfChanged(pctEl, pctText);
+            setClassIfChanged(shortBar, p5Class);
+            if (shortFill.style.width !== shortWidth) shortFill.style.width = shortWidth;
+            setClassIfChanged(weeklyBar, p7Class);
+            if (weeklyFill.style.width !== weeklyWidth) weeklyFill.style.width = weeklyWidth;
+            return existing;
+        }
+    }
+
+    const slot = el("div", slotClass);
+    slot.dataset.slotKey = `provider:${provider.id}`;
+    slot.dataset.slotKind = "quota";
+    const head = el("div", "slot-head");
+    const iconWrap = svgIcon(providerIconMarkup(provider.id), "slot-icon");
+    syncAttentionDot(iconWrap, needsInput);
+    head.append(iconWrap, el("span", "slot-percent", pctText));
+
+    const bars = el("div", "slot-bars");
+    const shortBar = el("div", p5Class);
+    const shortFill = el("div", "bar-fill");
+    shortFill.style.width = shortWidth;
+    shortBar.appendChild(shortFill);
+
+    const weeklyBar = el("div", p7Class);
+    const weeklyFill = el("div", "bar-fill");
+    weeklyFill.style.width = weeklyWidth;
+    weeklyBar.appendChild(weeklyFill);
 
     bars.append(shortBar, weeklyBar);
     slot.append(head, bars);
     return slot;
 }
 
-function renderActivitySlot(provider: ProviderSnapshot): HTMLElement {
+function syncActivitySlot(
+    existing: HTMLElement | undefined,
+    provider: ProviderSnapshot,
+): HTMLElement {
     const cls = ["slot", "slot-activity"];
     if (provider.attention === "working") cls.push("is-working");
-    const slot = el("div", cls.join(" "));
-    const iconWrap = svgIcon(providerIconMarkup(provider.id), "slot-icon");
-    if (provider.attention === "needsInput") {
-        iconWrap.appendChild(el("span", "attention-dot"));
+    const slotClass = cls.join(" ");
+    const needsInput = provider.attention === "needsInput";
+
+    if (existing && existing.dataset.slotKind === "activity") {
+        const iconWrap = existing.querySelector<HTMLElement>(".slot-icon");
+        if (iconWrap) {
+            setClassIfChanged(existing, slotClass);
+            syncAttentionDot(iconWrap, needsInput);
+            return existing;
+        }
     }
+
+    const slot = el("div", slotClass);
+    slot.dataset.slotKey = `provider:${provider.id}`;
+    slot.dataset.slotKind = "activity";
+    const iconWrap = svgIcon(providerIconMarkup(provider.id), "slot-icon");
+    syncAttentionDot(iconWrap, needsInput);
     slot.appendChild(iconWrap);
     return slot;
 }
@@ -85,15 +151,19 @@ let lastStripRenderKey: string | null = null;
 
 function stripRenderKey(snapshot: AppSnapshot): string {
     return snapshot.providers
-        .map((p) =>
-            [
+        .map((p) => {
+            const winSig = p.windows
+                .map((w) => quotaSeverity(w.usedPercent ?? null))
+                .join(",");
+            return [
                 p.id,
                 p.displayMode,
                 p.attention,
                 p.primaryPercent ?? "",
                 p.weeklyPercent ?? "",
-            ].join(":"),
-        )
+                winSig,
+            ].join(":");
+        })
         .join("|");
 }
 
@@ -105,23 +175,39 @@ function renderStrip(root: HTMLElement, snapshot: AppSnapshot): void {
     }
     lastStripRenderKey = key;
 
-    const frag = document.createDocumentFragment();
+    const existing = new Map<string, HTMLElement>();
+    for (const child of Array.from(root.children)) {
+        if (child instanceof HTMLElement && child.dataset.slotKey) {
+            existing.set(child.dataset.slotKey, child);
+        }
+    }
 
+    const nextSlots: HTMLElement[] = [];
     if (snapshot.providers.length === 0) {
-        const empty = el("div", "slot slot-empty");
-        empty.append(svgIcon(providerIconMarkup("claudeCode"), "slot-icon"), el("span", "slot-percent", "QP"));
-        frag.appendChild(empty);
+        let empty = existing.get("empty");
+        if (!empty) {
+            empty = el("div", "slot slot-empty");
+            empty.dataset.slotKey = "empty";
+            empty.dataset.slotKind = "empty";
+            empty.append(
+                svgIcon(providerIconMarkup("claudeCode"), "slot-icon"),
+                el("span", "slot-percent", "QP"),
+            );
+        }
+        nextSlots.push(empty);
     } else {
         for (const provider of snapshot.providers) {
-            frag.appendChild(
+            const slotKey = `provider:${provider.id}`;
+            const prev = existing.get(slotKey);
+            nextSlots.push(
                 provider.displayMode === "activity"
-                    ? renderActivitySlot(provider)
-                    : renderQuotaSlot(provider),
+                    ? syncActivitySlot(prev, provider)
+                    : syncQuotaSlot(prev, provider),
             );
         }
     }
 
-    root.replaceChildren(frag);
+    reconcileChildren(root, nextSlots);
 }
 
 function setupStripInteraction(): void {
@@ -130,6 +216,11 @@ function setupStripInteraction(): void {
     let startY = 0;
     let tracking = false;
     let dragged = false;
+
+    const resetDrag = (): void => {
+        tracking = false;
+        dragged = false;
+    };
 
     body.addEventListener("pointerdown", (event) => {
         if (event.button !== 0) return;
@@ -153,12 +244,13 @@ function setupStripInteraction(): void {
     body.addEventListener("pointerup", (event) => {
         if (event.button !== 0) return;
         const wasClick = tracking && !dragged;
-        tracking = false;
-        dragged = false;
+        resetDrag();
         if (wasClick) {
             void commands.toggleFlyout().catch(() => undefined);
         }
     });
+
+    body.addEventListener("pointercancel", resetDrag);
 }
 
 async function startStrip(): Promise<void> {

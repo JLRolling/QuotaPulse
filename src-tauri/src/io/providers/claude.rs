@@ -508,6 +508,16 @@ fn apply_quotapulse_hooks_for_os(
     Ok(())
 }
 
+fn write_file_if_changed(path: &Path, body: &str, label: &str) -> Result<bool, String> {
+    if let Ok(existing) = fs::read_to_string(path) {
+        if existing == body {
+            return Ok(false);
+        }
+    }
+    fs::write(path, body).map_err(|e| format!("failed to write {label}: {e}"))?;
+    Ok(true)
+}
+
 /// Safely merges or removes QuotaPulse hooks in `~/.claude/settings.json` with one-time `.bak` preservation.
 pub fn configure_claude_hooks(enabled: bool) -> Result<(), String> {
     let Some(claude_dir) = env::var_os("CLAUDE_CONFIG_DIR")
@@ -530,13 +540,19 @@ pub fn configure_claude_hooks(enabled: bool) -> Result<(), String> {
         }
     }
 
-    let mut root: serde_json::Value = if settings_path.exists() {
-        let raw = fs::read_to_string(&settings_path)
-            .map_err(|e| format!("failed to read settings.json: {e}"))?;
-        serde_json::from_str(raw.trim_start_matches('\u{feff}'))
-            .map_err(|e| format!("invalid settings.json: {e}"))?
+    let raw_existing = if settings_path.exists() {
+        Some(
+            fs::read_to_string(&settings_path)
+                .map_err(|e| format!("failed to read settings.json: {e}"))?,
+        )
     } else {
-        serde_json::json!({})
+        None
+    };
+
+    let mut root: serde_json::Value = match raw_existing.as_deref() {
+        Some(raw) => serde_json::from_str(raw.trim_start_matches('\u{feff}'))
+            .map_err(|e| format!("invalid settings.json: {e}"))?,
+        None => serde_json::json!({}),
     };
 
     let obj = root
@@ -614,17 +630,23 @@ Move-Item -LiteralPath $tmp -Destination $path -Force\n",
             crate::domain::linux_bar::render_posix_attention_hook(&attention_target),
         );
 
-        fs::write(&status_script, status_body)
-            .map_err(|e| format!("failed to write statusline hook script: {e}"))?;
-        fs::write(&attention_script, attention_body)
-            .map_err(|e| format!("failed to write attention hook script: {e}"))?;
+        let status_written =
+            write_file_if_changed(&status_script, &status_body, "statusline hook script")?;
+        let attention_written =
+            write_file_if_changed(&attention_script, &attention_body, "attention hook script")?;
 
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(&status_script, fs::Permissions::from_mode(0o755));
-            let _ = fs::set_permissions(&attention_script, fs::Permissions::from_mode(0o755));
+            if status_written {
+                let _ = fs::set_permissions(&status_script, fs::Permissions::from_mode(0o755));
+            }
+            if attention_written {
+                let _ = fs::set_permissions(&attention_script, fs::Permissions::from_mode(0o755));
+            }
         }
+        #[cfg(not(unix))]
+        let _ = (status_written, attention_written);
 
         apply_quotapulse_hooks(obj, true, &status_script, &attention_script)?;
     } else {
@@ -633,6 +655,9 @@ Move-Item -LiteralPath $tmp -Destination $path -Force\n",
 
     let formatted = serde_json::to_string_pretty(&root)
         .map_err(|e| format!("failed to serialize settings.json: {e}"))?;
+    if raw_existing.as_deref() == Some(formatted.as_str()) {
+        return Ok(());
+    }
     let tmp_path = settings_path.with_extension("json.quotapulse.tmp");
     fs::write(&tmp_path, formatted)
         .map_err(|e| format!("failed to write temp settings.json: {e}"))?;

@@ -112,3 +112,22 @@ export function formatWindowReset(
     }
     return t.resetLabel(win.resetsLabel || t.localFallback);
 }
+
+export function formatAge(
+    updatedUnixMs: number | null | undefined,
+    t: UiDictionary,
+    nowMs: number = Date.now(),
+): string {
+    if (
+        updatedUnixMs === null ||
+        updatedUnixMs === undefined ||
+        !Number.isFinite(updatedUnixMs) ||
+        updatedUnixMs <= 0
+    ) {
+        return t.waitingForData;
+    }
+    const seconds = Math.max(0, Math.floor((nowMs - updatedUnixMs) / 1000));
+    if (seconds < 5) return t.justNow;
+    if (seconds < 60) return t.updatedSeconds(seconds);
+    return t.updatedMinutes(Math.floor(seconds / 60));
+}

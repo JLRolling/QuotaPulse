@@ -2,7 +2,7 @@ use std::collections::HashSet;
 
 use crate::domain::attention::{evaluate_attention_state, AttentionSignals};
 use crate::domain::detector::DetectionRoots;
-use crate::io::providers::cache::resolve_quota_with_cache;
+use crate::domain::parser::build_local_activity_fallback;
 use crate::io::providers::{has_running_process, latest_mtime_secs, ProviderAdapter};
 use crate::models::provider::{ProviderId, ProviderSnapshot};
 
@@ -19,13 +19,7 @@ impl ProviderAdapter for GeminiAdapter {
         running_procs: &HashSet<String>,
         now_unix_secs: i64,
     ) -> ProviderSnapshot {
-        let parsed = resolve_quota_with_cache(
-            ProviderId::GeminiCli,
-            "gemini",
-            None,
-            "gemini-local",
-            now_unix_secs,
-        );
+        let parsed = build_local_activity_fallback(ProviderId::GeminiCli, "gemini-local");
         let cli_mtime = latest_mtime_secs(&roots.user_profile.join(".gemini").join("tmp"), 2);
         let desktop_mtime =
             latest_mtime_secs(&roots.roaming_app_data.join("gemini").join("Network"), 1);

@@ -28,7 +28,7 @@ pub struct AppSnapshot {
     pub app_version: String,
     pub detected_count: u32,
     pub providers: Vec<ProviderSnapshot>,
-    pub updated_unix_ms: f64,
+    pub updated_unix_ms: Option<f64>,
     pub settings: AppSettings,
     pub theme: ThemeTokens,
     pub locale: String,
@@ -41,6 +41,7 @@ pub struct SharedState {
     pub inner: Arc<RwLock<AppSnapshot>>,
     pub refresh_lock: Arc<Mutex<()>>,
     pub last_flyout_hidden_ms: Arc<AtomicI64>,
+    pub hidden_by_strip_click: Arc<AtomicBool>,
     pub settings_open: Arc<AtomicBool>,
     pub update_in_progress: Arc<AtomicBool>,
 }

@@ -5,14 +5,19 @@ use std::path::PathBuf;
 #[cfg(target_os = "linux")]
 use std::process::Command;
 #[cfg(target_os = "linux")]
+use std::sync::Mutex;
+#[cfg(target_os = "linux")]
 use std::time::{Duration, SystemTime};
 
 #[cfg(target_os = "linux")]
-use crate::domain::linux_bar::{format_waybar_json, render_linux_tray_rgba};
+use crate::domain::linux_bar::{format_waybar_json, format_waybar_payload, render_linux_tray_rgba};
 #[cfg(target_os = "linux")]
 use crate::models::app_state::AppSnapshot;
 
 pub const MAIN_TRAY_ID: &str = "main";
+
+#[cfg(target_os = "linux")]
+static LAST_WAYBAR_STATE: Mutex<Option<(String, bool)>> = Mutex::new(None);
 
 #[cfg(target_os = "linux")]
 fn waybar_status_path() -> PathBuf {
@@ -31,7 +36,16 @@ fn waybar_status_path() -> PathBuf {
 pub fn update_linux_tray_and_waybar(app: &tauri::AppHandle, snapshot: &AppSnapshot) {
     crate::io::linux_desktop::update_linux_strip_window(app, snapshot);
 
-    let waybar_json = format_waybar_json(snapshot);
+    let (waybar_json, tooltip) = format_waybar_payload(snapshot);
+    {
+        let guard = LAST_WAYBAR_STATE.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.as_ref().is_some_and(|(prev, prev_dark)| {
+            prev == &waybar_json && *prev_dark == snapshot.theme.is_dark
+        }) {
+            return;
+        }
+    }
+
     let path = waybar_status_path();
     let tmp = path.with_extension("json.tmp");
     if fs::write(&tmp, &waybar_json).is_ok() {
@@ -41,12 +55,11 @@ pub fn update_linux_tray_and_waybar(app: &tauri::AppHandle, snapshot: &AppSnapsh
     if let Some(tray) = app.tray_by_id(MAIN_TRAY_ID) {
         let rgba = render_linux_tray_rgba(snapshot);
         let _ = tray.set_icon(Some(tauri::image::Image::new_owned(rgba, 32, 32)));
-        if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(&waybar_json) {
-            if let Some(tooltip) = parsed["tooltip"].as_str() {
-                let _ = tray.set_tooltip(Some(tooltip));
-            }
-        }
+        let _ = tray.set_tooltip(Some(tooltip.as_str()));
     }
+
+    let mut guard = LAST_WAYBAR_STATE.lock().unwrap_or_else(|e| e.into_inner());
+    *guard = Some((waybar_json, snapshot.theme.is_dark));
 }
 
 #[cfg(not(target_os = "linux"))]
