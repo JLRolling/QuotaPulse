@@ -51,7 +51,7 @@ pub const PILL_LEFT_MARGIN_PX: f64 = 10.0;
 /// Logical flyout dimensions.
 pub const FLYOUT_WIDTH_PX: f64 = 328.0;
 pub const FLYOUT_BASE_HEIGHT_PX: f64 = 94.0;
-pub const FLYOUT_EMPTY_BODY_HEIGHT_PX: f64 = 212.0;
+pub const FLYOUT_EMPTY_BODY_HEIGHT_PX: f64 = 220.0;
 pub const FLYOUT_SETTINGS_EXTRA_PX: f64 = 220.0;
 pub const FLYOUT_UPDATE_EXTRA_PX: f64 = 40.0;
 pub const FLYOUT_PROVIDER_HEADER_PX: f64 = 53.0;

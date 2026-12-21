@@ -604,10 +604,16 @@ export function syncSettingsPanel(
     existing: HTMLElement | undefined,
     snapshot: AppSnapshot_Serialize,
     t: UiDictionary,
+    isOpen: boolean,
     onApplySnapshot: (snap: AppSnapshot_Serialize) => void,
     onRender: () => void,
 ): HTMLElement {
+    const accClass = isOpen ? "settings-accordion is-open" : "settings-accordion";
+
     if (existing) {
+        setClassIfChanged(existing, accClass);
+        setAttrIfChanged(existing, "aria-hidden", String(!isOpen));
+        existing.toggleAttribute("inert", !isOpen);
         panelCallbacks.set(existing, { t, onApplySnapshot, onRender });
         updateCheckbox(existing, "setting:autostart", t.autostartLabel, snapshot.settings.autostartEnabled, (enabled) =>
             toggleSetting(() => commands.setAutostart(enabled), t, onApplySnapshot, onRender),
@@ -633,9 +639,14 @@ export function syncSettingsPanel(
         return existing;
     }
 
+    const accordion = h("div", accClass);
+    accordion.dataset.sectionKey = "settings";
+    accordion.setAttribute("aria-hidden", String(!isOpen));
+    accordion.toggleAttribute("inert", !isOpen);
+    panelCallbacks.set(accordion, { t, onApplySnapshot, onRender });
+
+    const inner = h("div", "settings-inner");
     const panel = h("div", "settings");
-    panel.dataset.sectionKey = "settings";
-    panelCallbacks.set(panel, { t, onApplySnapshot, onRender });
     panel.append(
         createCheckbox("setting:autostart", t.autostartLabel, snapshot.settings.autostartEnabled, (enabled) =>
             toggleSetting(() => commands.setAutostart(enabled), t, onApplySnapshot, onRender),
@@ -655,9 +666,11 @@ export function syncSettingsPanel(
                 toggleSetting(() => commands.setAutoUpdate(enabled), t, onApplySnapshot, onRender),
         ),
         createPlacementSelector(snapshot, t, onApplySnapshot, onRender),
-        createVersionRow(panel, snapshot, t),
+        createVersionRow(accordion, snapshot, t),
     );
-    return panel;
+    inner.append(panel);
+    accordion.append(inner);
+    return accordion;
 }
 
 export function syncHeaderSection(

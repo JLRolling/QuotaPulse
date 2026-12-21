@@ -14,6 +14,8 @@ import {
 } from "./sections";
 import { flyoutState } from "./state";
 
+let lastRenderedSettingsOpen = false;
+
 export function applySnapshot(root: HTMLElement, snapshot: AppSnapshot_Serialize): void {
     applyThemeTokens(snapshot.theme);
     const { t } = getDictionary(snapshot.locale);
@@ -91,17 +93,20 @@ export function renderFlyout(root: HTMLElement): void {
         }
         scrollChildren.push(alertBox);
     }
-    if (flyoutState.settingsOpen) {
-        scrollChildren.push(
-            syncSettingsPanel(
-                existingScrollChildren.get("settings"),
-                snapshot,
-                t,
-                onApplySnapshot,
-                onRender,
-            ),
-        );
+    scrollChildren.push(
+        syncSettingsPanel(
+            existingScrollChildren.get("settings"),
+            snapshot,
+            t,
+            flyoutState.settingsOpen,
+            onApplySnapshot,
+            onRender,
+        ),
+    );
+    if (flyoutState.settingsOpen && !lastRenderedSettingsOpen) {
+        scrollContainer.scrollTop = 0;
     }
+    lastRenderedSettingsOpen = flyoutState.settingsOpen;
     if (snapshot.updateAvailable) {
         scrollChildren.push(
             syncUpdateBannerSection(

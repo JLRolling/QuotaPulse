@@ -267,17 +267,19 @@ pub fn compute_flyout_rect_for_strip(
             + (metrics.activity_providers as f64 * FLYOUT_ACTIVITY_ROW_PX)
             + (metrics.activity_details as f64 * FLYOUT_DETAIL_ROW_PX)
     };
-    let settings_extra = if settings_open {
-        FLYOUT_SETTINGS_EXTRA_PX
+    // Keep HWND height fixed whenever settings fit inside the current body so toggling
+    // the settings accordion never triggers a DWM/WebView2 resize jump.
+    let effective_body = if settings_open {
+        body_height.max(FLYOUT_SETTINGS_EXTRA_PX)
     } else {
-        0.0
+        body_height
     };
     let update_extra = if has_update_banner {
         FLYOUT_UPDATE_EXTRA_PX
     } else {
         0.0
     };
-    let logical_height = FLYOUT_BASE_HEIGHT_PX + body_height + settings_extra + update_extra;
+    let logical_height = FLYOUT_BASE_HEIGHT_PX + effective_body + update_extra;
     let gap = (FLYOUT_GAP_ABOVE_TASKBAR_PX * scale).round() as i32;
     let edge_pad = (8.0 * scale).round() as i32;
     let taskbar_band = match geom.edge {
@@ -564,5 +566,58 @@ mod tests {
         );
         assert!(tall.y >= 18);
         assert!(tall.y + tall.height <= 1350);
+
+        let four_providers = FlyoutContentMetrics {
+            total_providers: 4,
+            quota_providers: 2,
+            quota_windows: 5,
+            activity_providers: 2,
+            activity_details: 0,
+        };
+        let closed_4 = compute_flyout_rect_for_strip(
+            &geom_225,
+            compute_pill_local_rect(90, 4, 2.25),
+            &four_providers,
+            false,
+            false,
+        );
+        let open_4 = compute_flyout_rect_for_strip(
+            &geom_225,
+            compute_pill_local_rect(90, 4, 2.25),
+            &four_providers,
+            true,
+            false,
+        );
+        assert_eq!(
+            closed_4, open_4,
+            "settings toggle must not resize a tall flyout"
+        );
+
+        let one_activity = FlyoutContentMetrics {
+            total_providers: 1,
+            quota_providers: 0,
+            quota_windows: 0,
+            activity_providers: 1,
+            activity_details: 0,
+        };
+        let closed_1 = compute_flyout_rect_for_strip(
+            &geom_1x,
+            compute_pill_local_rect(48, 1, 1.0),
+            &one_activity,
+            false,
+            false,
+        );
+        let open_1 = compute_flyout_rect_for_strip(
+            &geom_1x,
+            compute_pill_local_rect(48, 1, 1.0),
+            &one_activity,
+            true,
+            false,
+        );
+        assert!(open_1.height > closed_1.height);
+        assert_eq!(
+            open_1.height,
+            (FLYOUT_BASE_HEIGHT_PX + FLYOUT_SETTINGS_EXTRA_PX).round() as i32
+        );
     }
 }

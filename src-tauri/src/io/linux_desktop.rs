@@ -90,17 +90,17 @@ fn flyout_logical_height(
             + (m.activity_providers as f64 * FLYOUT_ACTIVITY_ROW_PX)
             + (m.activity_details as f64 * FLYOUT_DETAIL_ROW_PX)
     };
-    let settings_extra = if settings_open {
-        FLYOUT_SETTINGS_EXTRA_PX
+    let effective_body = if settings_open {
+        body_height.max(FLYOUT_SETTINGS_EXTRA_PX)
     } else {
-        0.0
+        body_height
     };
     let update_extra = if has_update_banner {
         FLYOUT_UPDATE_EXTRA_PX
     } else {
         0.0
     };
-    FLYOUT_BASE_HEIGHT_PX + body_height + settings_extra + update_extra
+    FLYOUT_BASE_HEIGHT_PX + effective_body + update_extra
 }
 
 /// Creates the floating Clear Glass strip pill window on Linux if not already present.
